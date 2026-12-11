@@ -1,0 +1,792 @@
+#include "nt_levelgen.h"
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define GML_RNG_MOD 2147483647u
+#define GML_RNG_A 1103515245u
+#define GML_RNG_C 12345u
+#define NT_START_X 10000
+#define NT_START_Y 10000
+#define NT_MAX_GENERATION_FRAMES 65535u
+
+typedef struct GenContext {
+    const NtLevelGenConfig *config;
+    uint8_t *tiles;
+    uint8_t *flags;
+    NtLevelGenMaker *makers;
+    size_t maker_capacity;
+    size_t cells;
+    uint16_t floor_count;
+    int origin_x;
+    int origin_y;
+    uint32_t rng_state;
+    uint8_t failed;
+} GenContext;
+
+static size_t cell_index(uint16_t x, uint16_t y, uint16_t width)
+{
+    return (size_t)y * width + x;
+}
+
+static uint32_t gml_next(GenContext *ctx)
+{
+    ctx->rng_state = (uint32_t)(((uint64_t)GML_RNG_A * ctx->rng_state +
+                                  GML_RNG_C) % GML_RNG_MOD);
+    return ctx->rng_state;
+}
+
+static double gml_float(GenContext *ctx, double range)
+{
+    return ((double)gml_next(ctx) / (double)(GML_RNG_MOD - 1u)) * range;
+}
+
+static int gml_choose(GenContext *ctx, const int *values, size_t count)
+{
+    return count ? values[gml_next(ctx) % count] : 0;
+}
+
+static int dir_dx(int direction)
+{
+    switch ((direction % 360 + 360) % 360) {
+    case 0: return 1;
+    case 90: return 0;
+    case 180: return -1;
+    default: return 0;
+    }
+}
+
+/* GameMaker's y axis points down; lengthdir_y uses negative sine. */
+static int dir_dy(int direction)
+{
+    switch ((direction % 360 + 360) % 360) {
+    case 90: return -1;
+    case 180: return 0;
+    case 270: return 1;
+    default: return 0;
+    }
+}
+
+static bool add_floor(GenContext *ctx, int x, int y)
+{
+    uint16_t ux, uy;
+    size_t i;
+    if (x <= 0 || y <= 0 || x >= ctx->config->width - 1 ||
+        y >= ctx->config->height - 1)
+        return false;
+    ux = (uint16_t)x;
+    uy = (uint16_t)y;
+    i = cell_index(ux, uy, ctx->config->width);
+    if (ctx->tiles[i] == NT_TILE_FLOOR) return true;
+    ctx->tiles[i] = NT_TILE_FLOOR;
+    if (ctx->floor_count == UINT16_MAX) {
+        ctx->failed = 1;
+        return false;
+    }
+    ctx->floor_count++;
+    return true;
+}
+
+static bool add_maker(GenContext *ctx, int x, int y, bool initialize)
+{
+    static const int directions[] = {0, 90, 180, 270};
+    size_t i;
+    for (i = 0; i < ctx->maker_capacity; ++i) {
+        NtLevelGenMaker *maker = &ctx->makers[i];
+        if (!maker->active) {
+            maker->x = (int16_t)x;
+            maker->y = (int16_t)y;
+            maker->direction = (int16_t)gml_choose(ctx, directions,
+                sizeof(directions) / sizeof(directions[0]));
+            if (ctx->config->area_id == 7 &&
+                ctx->config->subarea == nt_area_params_find(7,
+                    ctx->config->subarea)->max_subarea)
+                maker->direction = 90;
+            maker->active = 1;
+            if (initialize) (void)gml_float(ctx, 6.0);
+            if (!(ctx->config->area_id == 7 &&
+                  ctx->config->subarea == nt_area_params_find(7,
+                      ctx->config->subarea)->max_subarea) &&
+                !(ctx->config->area_id == 106 &&
+                  nt_area_params_find(106, ctx->config->subarea) &&
+                  ctx->config->subarea == nt_area_params_find(106,
+                      ctx->config->subarea)->max_subarea))
+                (void)add_floor(ctx, x, y);
+            return true;
+        }
+    }
+    ctx->failed = 1;
+    return false;
+}
+
+static size_t active_makers(const GenContext *ctx)
+{
+    size_t i, count = 0;
+    for (i = 0; i < ctx->maker_capacity; ++i)
+        count += ctx->makers[i].active != 0;
+    return count;
+}
+
+static bool add_chest_marker(GenContext *ctx, int x, int y)
+{
+    uint16_t ux, uy;
+    size_t i;
+    if (x < 0 || y < 0 || x >= ctx->config->width || y >= ctx->config->height)
+        return false;
+    ux = (uint16_t)x;
+    uy = (uint16_t)y;
+    i = cell_index(ux, uy, ctx->config->width);
+    if (ctx->tiles[i] == NT_TILE_FLOOR)
+        ctx->flags[i] |= NT_CANDIDATE_CHEST;
+    return true;
+}
+
+static void add_square_2(GenContext *ctx, int x, int y)
+{
+    (void)add_floor(ctx, x, y);
+    (void)add_floor(ctx, x + 1, y);
+    (void)add_floor(ctx, x + 1, y + 1);
+    (void)add_floor(ctx, x, y + 1);
+}
+
+static void add_around8(GenContext *ctx, int x, int y)
+{
+    static const int dx[] = {1, 1, 0, 0, -1, 1, -1, -1};
+    static const int dy[] = {0, 1, 1, -1, 0, -1, -1, 1};
+    size_t i;
+    for (i = 0; i < 8; ++i) (void)add_floor(ctx, x + dx[i], y + dy[i]);
+}
+
+static void add_maker_front_floor(GenContext *ctx, NtLevelGenMaker *maker)
+{
+    (void)ctx;
+    maker->x = (int16_t)(maker->x + dir_dx(maker->direction));
+    maker->y = (int16_t)(maker->y + dir_dy(maker->direction));
+}
+
+static void create_fixed_layout(GenContext *ctx, int area_id, unsigned subarea,
+    unsigned max_subarea, int origin_x, int origin_y)
+{
+    int x, y;
+    if (area_id == 106 && subarea == max_subarea) {
+        /* FloorMaker.Create: ten by ten grid, x offset from GML is snapped to tile cells. */
+        for (y = 0; y < 10; ++y)
+            for (x = 0; x < 10; ++x)
+                (void)add_floor(ctx, origin_x - 5 + x, origin_y - y);
+        return;
+    }
+    if (area_id == 7 && subarea == max_subarea) {
+        int row, col, yy, side, xx;
+        for (row = 0; row < 48; ++row) {
+            int diy = -row;
+            for (col = 0; col < 8; ++col) {
+                if ((col == 0 || col == 7) && diy < -43) continue;
+                (void)add_floor(ctx, origin_x - 4 + col, origin_y + diy);
+            }
+            if (row > 0 && row % 5 == 0 && row > 9 && row < 34) {
+                int left = origin_x - 3;
+                int right = origin_x + 3;
+                (void)add_chest_marker(ctx, left, origin_y + diy - 1);
+                (void)add_chest_marker(ctx, right, origin_y + diy - 1);
+            }
+        }
+        /* FloorMaker/Step_0.gml:33-60 creates four BigGeneratorInactive
+         * instances, then lays 2x3 Floors under each instance. Derive the
+         * snapped columns/rows from the GML expressions and the source
+         * sprite mask (sprBigGeneratorInactive.yy: bbox_top=1, yorigin=32).
+         * add_floor removes duplicates exactly as Floor/Create_0.gml:1-4. */
+        {
+            const int generator_y[2] = {
+                NT_START_Y - 48 * 32 + 384 + 160 + 64,
+                NT_START_Y - 48 * 32 + 384 + 64
+            };
+            const int base_y_cell = NT_START_Y / 32;
+            int y_idx;
+            for (y_idx = 0; y_idx < 2; ++y_idx) {
+                const int world_y = generator_y[y_idx] - 32 + 1;
+                for (side = 0; side < 2; ++side) {
+                    const int base_dx = side == 0 ? 4 : -6;
+                    for (yy = 0; yy <= 2; ++yy) {
+                        const int floor_y = (world_y / 32) + yy - base_y_cell;
+                        for (xx = 0; xx <= 1; ++xx) {
+                            (void)add_floor(ctx, origin_x + base_dx + xx, origin_y + floor_y);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void make_floor_pattern(GenContext *ctx, NtLevelGenMaker *maker,
+    int area, unsigned subarea, unsigned max_subarea, int maker_count)
+{
+    static const int three[] = {1, 2};
+    int x, y, offset_x, offset_y, dir, old_direction, trn;
+    add_maker_front_floor(ctx, maker);
+    x = maker->x;
+    y = maker->y;
+    switch (area) {
+    case 1:
+        if (gml_float(ctx, 2) < 1) add_square_2(ctx, x, y);
+        else (void)add_floor(ctx, x, y);
+        break;
+    case 3:
+        if (gml_float(ctx, 8) < 1 || subarea == max_subarea) {
+            offset_x = offset_y = 0;
+            if (subarea == max_subarea) {
+                static const int offsets[] = {1, 0, 0, -1};
+                offset_x = gml_choose(ctx, offsets, 4);
+                offset_y = gml_choose(ctx, offsets, 4);
+            }
+            x += offset_x; y += offset_y;
+            (void)add_floor(ctx, x, y);
+            (void)add_floor(ctx, x + 1, y);
+            (void)add_floor(ctx, x + 1, y + 1);
+            (void)add_floor(ctx, x, y + 1);
+            (void)add_floor(ctx, x, y - 1);
+            (void)add_floor(ctx, x - 1, y);
+            (void)add_floor(ctx, x + 1, y - 1);
+            (void)add_floor(ctx, x - 1, y - 1);
+            (void)add_floor(ctx, x - 1, y + 1);
+        } else (void)add_floor(ctx, x, y);
+        break;
+    case 5:
+        if (gml_float(ctx, 11) < 1) {
+            if (gml_float(ctx, 2) < 1) add_around8(ctx, x, y);
+            else {
+                int dx, dy;
+                for (dy = -2; dy <= 2; ++dy) {
+                    (void)add_floor(ctx, x - 2, y + dy);
+                    (void)add_floor(ctx, x + 2, y + dy);
+                }
+                for (dx = -1; dx <= 1; ++dx) {
+                    (void)add_floor(ctx, x + dx, y - 2);
+                    (void)add_floor(ctx, x + dx, y + 2);
+                }
+            }
+        } else (void)add_floor(ctx, x, y);
+        break;
+    case 7:
+        if (gml_float(ctx, 16) < 1) {
+            int dx, dy;
+            for (dy = -1; dy <= 2; ++dy)
+                for (dx = -1; dx <= 2; ++dx)
+                    (void)add_floor(ctx, x + dx, y + dy);
+        } else add_square_2(ctx, x, y);
+        break;
+    case 100:
+        if (gml_float(ctx, 8) < 1) {
+            dir = gml_choose(ctx, three, 2);
+            if (dir == 1) {
+                int dx;
+                for (dx = -2; dx <= 2; ++dx) (void)add_floor(ctx, x + dx, y);
+            } else {
+                int dy;
+                for (dy = -2; dy <= 2; ++dy) (void)add_floor(ctx, x, y + dy);
+            }
+        } else (void)add_floor(ctx, x, y);
+        break;
+    case 103:
+    case 107:
+        if (ctx->floor_count && ctx->floor_count % 12 == 0) {
+            add_maker_front_floor(ctx, maker);
+            add_around8(ctx, maker->x, maker->y);
+        } else (void)add_floor(ctx, x, y);
+        break;
+    case 106:
+        if (ctx->floor_count && ctx->floor_count % 8 == 0) {
+            int dx;
+            add_maker_front_floor(ctx, maker);
+            x = maker->x; y = maker->y;
+            for (dx = -2; dx <= 2; ++dx) {
+                (void)add_floor(ctx, x - 2, y + dx);
+                (void)add_floor(ctx, x + 2, y + dx);
+            }
+            for (dx = -1; dx <= 1; ++dx) {
+                (void)add_floor(ctx, x + dx, y + 2);
+                (void)add_floor(ctx, x + dx, y - 2);
+            }
+            add_maker_front_floor(ctx, maker);
+        } else if (gml_float(ctx, 3) < 1) add_around8(ctx, x, y);
+        else {
+            int i;
+            for (i = 0; i < 4; ++i) {
+                (void)add_floor(ctx, maker->x, maker->y);
+                maker->x = (int16_t)(maker->x + dir_dx(maker->direction));
+                maker->y = (int16_t)(maker->y + dir_dy(maker->direction));
+                (void)add_floor(ctx, maker->x, maker->y);
+                (void)add_chest_marker(ctx, maker->x, maker->y);
+            }
+            if (gml_float(ctx, 3) < 1) add_around8(ctx, maker->x, maker->y);
+        }
+        break;
+    case 101:
+        (void)add_floor(ctx, x, y);
+        if (gml_float(ctx, 3) < 1) add_around8(ctx, x, y);
+        break;
+    case 104:
+        if (ctx->floor_count < 4) add_around8(ctx, x, y);
+        offset_x = gml_choose(ctx, (int[]){2, -2}, 2);
+        offset_y = gml_choose(ctx, (int[]){2, -2}, 2);
+        add_around8(ctx, x + offset_x, y + offset_y);
+        break;
+    case 105:
+        if (gml_float(ctx, 4) < 1) add_square_2(ctx, x, y);
+        else (void)add_floor(ctx, x, y);
+        break;
+    default:
+        (void)add_floor(ctx, x, y);
+        break;
+    }
+
+    /* GML turn distributions, copied from scrMakeFloor.gml:243-284. */
+    old_direction = maker->direction;
+    switch (area) {
+    case 0: {
+        static const int v[] = {0, 90, -90, 90, -90, 180};
+        maker->direction = (int16_t)((maker->direction + gml_choose(ctx, v, 6) + 360) % 360);
+        break;
+    }
+    case 2: case 102: {
+        static const int v[] = {0,0,0,0,0,0,0,0,90,-90,90,-90,180};
+        maker->direction = (int16_t)((maker->direction + gml_choose(ctx, v, 13) + 360) % 360);
+        break;
+    }
+    case 3: {
+        static const int v[] = {0,0,0,0,90,-90};
+        maker->direction = (int16_t)((maker->direction + gml_choose(ctx, v, 6) + 360) % 360);
+        break;
+    }
+    case 4: {
+        static const int v[] = {0,0,0,0,90,-90,180};
+        maker->direction = (int16_t)((maker->direction + gml_choose(ctx, v, 7) + 360) % 360);
+        break;
+    }
+    case 5: {
+        static const int v[] = {0,0,0,0,0,0,0,0,0,0,0,0,180,180,INT_MIN};
+        int turn = gml_choose(ctx, v, 15);
+        if (turn == INT_MIN) turn = gml_choose(ctx, (int[]){0,90,-90}, 3);
+        maker->direction = (int16_t)((maker->direction + turn + 360) % 360);
+        break;
+    }
+    case 6: {
+        static const int v[] = {0,0,0,0,0,0,0,0,0,0,0,90,-90,180};
+        maker->direction = (int16_t)((maker->direction + gml_choose(ctx, v, 14) + 360) % 360);
+        break;
+    }
+    case 7: {
+        static const int v[] = {0,0,0,0,0,0,0,0,0,0,0,0,90,-90,180};
+        maker->direction = (int16_t)((maker->direction + gml_choose(ctx, v, 15) + 360) % 360);
+        break;
+    }
+    case 100: {
+        static const int v[] = {0,0,0,0,0,0,0,0,0,0,90,-90,180,180};
+        maker->direction = (int16_t)((maker->direction + gml_choose(ctx, v, 14) + 360) % 360);
+        break;
+    }
+    case 101: {
+        static const int v[] = {0,0,0,90,-90,90,-90,180};
+        maker->direction = (int16_t)((maker->direction + gml_choose(ctx, v, 8) + 360) % 360);
+        break;
+    }
+    case 103: {
+        static const int v[] = {0,0,0,90,-90,180};
+        maker->direction = (int16_t)((maker->direction + gml_choose(ctx, v, 6) + 360) % 360);
+        break;
+    }
+    case 105: {
+        static const int v[] = {0,0,0,0,0,90,-90,90,-90,180};
+        maker->direction = (int16_t)((maker->direction + gml_choose(ctx, v, 10) + 360) % 360);
+        break;
+    }
+    case 106: {
+        static const int v[] = {0,90,-90,90,-90,180};
+        maker->direction = (int16_t)((maker->direction + gml_choose(ctx, v, 6) + 360) % 360);
+        break;
+    }
+    default: {
+        static const int v[] = {0,0,0,0,0,0,0,0,0,90,-90,90,-90,180};
+        maker->direction = (int16_t)((maker->direction + gml_choose(ctx, v, 14) + 360) % 360);
+        break;
+    }
+    }
+
+    trn = maker->direction - old_direction;
+    if (trn > 180) trn -= 360;
+    if (trn < -180) trn += 360;
+
+    if (abs(trn) == 90 && area == 6 && gml_float(ctx, 2) < 1) {
+        add_around8(ctx, maker->x, maker->y);
+        if (gml_float(ctx, 3) < 1) {
+            int corner;
+            for (corner = 0; corner < 4; ++corner)
+                if (gml_float(ctx, 4) < 3)
+                    (void)add_floor(ctx, maker->x + ((corner & 1) ? 2 : 0),
+                        maker->y + ((corner & 2) ? 2 : 0));
+        }
+    }
+    if ((trn == 180 || (abs(trn) == 90 && (area == 3 || area == 104))) &&
+        ((maker->x - ctx->origin_x) * (maker->x - ctx->origin_x) +
+         (maker->y - ctx->origin_y) * (maker->y - ctx->origin_y)) > 3) {
+        (void)add_floor(ctx, maker->x, maker->y);
+        if (area != 107 && area != 0)
+            (void)add_chest_marker(ctx, maker->x, maker->y);
+    }
+
+    /* FloorMaker termination and branching, GML lines 309-458. */
+    {
+        bool destroy = false;
+        int spawn_dx = maker->x - ctx->origin_x;
+        int spawn_dy = maker->y - ctx->origin_y;
+        bool far_from_spawn = spawn_dx * spawn_dx + spawn_dy * spawn_dy > 3;
+        double test;
+        switch (area) {
+        case 0:
+            if (gml_float(ctx, 19 + maker_count) > 22) {
+                destroy = true;
+                if (far_from_spawn) (void)add_floor(ctx, maker->x, maker->y);
+            }
+            if (gml_float(ctx, 4) < 1) (void)add_maker(ctx, maker->x, maker->y, true);
+            break;
+        case 106:
+            if (gml_float(ctx, 10) < 1 && far_from_spawn) {
+                (void)add_chest_marker(ctx, maker->x, maker->y);
+                (void)add_floor(ctx, maker->x, maker->y);
+            }
+            if (ctx->floor_count > (unsigned)maker_count * 28u)
+                (void)add_maker(ctx, maker->x, maker->y, true);
+            break;
+        case 1: case 101:
+            if (gml_float(ctx, 19 + maker_count) > 20) {
+                destroy = true;
+                if (far_from_spawn) {
+                    (void)add_chest_marker(ctx, maker->x, maker->y);
+                    (void)add_floor(ctx, maker->x, maker->y);
+                }
+            }
+            if (gml_float(ctx, 8) < 1) (void)add_maker(ctx, maker->x, maker->y, true);
+            break;
+        case 2:
+            if (gml_float(ctx, 14 + maker_count) > 15) {
+                if (far_from_spawn) {
+                    (void)add_chest_marker(ctx, maker->x, maker->y);
+                    (void)add_floor(ctx, maker->x, maker->y);
+                }
+                destroy = true;
+            }
+            if (gml_float(ctx, 15) < 1) (void)add_maker(ctx, maker->x, maker->y, true);
+            break;
+        case 3:
+            if (gml_float(ctx, 39 + maker_count) > 40) {
+                if (far_from_spawn) {
+                    (void)add_chest_marker(ctx, maker->x, maker->y);
+                    (void)add_floor(ctx, maker->x, maker->y);
+                }
+                destroy = true;
+            }
+            if (gml_float(ctx, 25) < 1) (void)add_maker(ctx, maker->x, maker->y, true);
+            break;
+        case 4: case 104:
+            if (area == 104) {
+                test = gml_float(ctx, 4);
+                if (test >= 1) break;
+            }
+            if (gml_float(ctx, 9 + maker_count) > 10) {
+                destroy = true;
+                if (far_from_spawn) {
+                    (void)add_chest_marker(ctx, maker->x, maker->y);
+                    (void)add_floor(ctx, maker->x, maker->y);
+                }
+            }
+            if (gml_float(ctx, 4) < 1) (void)add_maker(ctx, maker->x, maker->y, true);
+            break;
+        case 5:
+            if (gml_float(ctx, 14 + maker_count) > 15) {
+                destroy = true;
+                if (far_from_spawn) {
+                    (void)add_floor(ctx, maker->x, maker->y);
+                    (void)add_chest_marker(ctx, maker->x, maker->y);
+                }
+            }
+            if (gml_float(ctx, 15) < 1) (void)add_maker(ctx, maker->x, maker->y, true);
+            break;
+        case 6:
+            if (gml_float(ctx, 21 + maker_count) > 22) {
+                destroy = true;
+                if (far_from_spawn) {
+                    (void)add_floor(ctx, maker->x, maker->y);
+                    (void)add_chest_marker(ctx, maker->x, maker->y);
+                }
+            }
+            if (gml_float(ctx, 20) < 1) (void)add_maker(ctx, maker->x, maker->y, true);
+            break;
+        case 7: case 102:
+            if (area == 7) {
+                if (gml_float(ctx, 8 + maker_count) > 9) {
+                    destroy = true;
+                    if (far_from_spawn) {
+                        (void)add_chest_marker(ctx, maker->x, maker->y);
+                        (void)add_floor(ctx, maker->x, maker->y);
+                    }
+                }
+                if (gml_float(ctx, 16) < 1) (void)add_maker(ctx, maker->x, maker->y, true);
+            }
+            if (gml_float(ctx, 9 + maker_count) > 10) {
+                if (far_from_spawn) {
+                    (void)add_chest_marker(ctx, maker->x, maker->y);
+                    (void)add_floor(ctx, maker->x, maker->y);
+                }
+                destroy = true;
+            }
+            if (gml_float(ctx, 5) < 1) (void)add_maker(ctx, maker->x, maker->y, true);
+            break;
+        case 103: case 107:
+            if (gml_float(ctx, 31 + maker_count) > 32) {
+                destroy = true;
+                if (far_from_spawn) {
+                    (void)add_floor(ctx, maker->x, maker->y);
+                    (void)add_chest_marker(ctx, maker->x, maker->y);
+                }
+            }
+            if (gml_float(ctx, 20) < 1) (void)add_maker(ctx, maker->x, maker->y, true);
+            break;
+        default:
+            break;
+        }
+        if (area == 101 || area == 105) {
+            if (gml_float(ctx, 19 + maker_count) > 20) {
+                destroy = true;
+                if (far_from_spawn) {
+                    (void)add_chest_marker(ctx, maker->x, maker->y);
+                    (void)add_floor(ctx, maker->x, maker->y);
+                }
+            }
+            if (gml_float(ctx, 14) < 1) (void)add_maker(ctx, maker->x, maker->y, true);
+        }
+        if (destroy) maker->active = 0;
+    }
+}
+
+static uint32_t level_seed(const NtLevelGenConfig *config)
+{
+    int64_t seed = config->seed;
+    int64_t value;
+    if (config->area_id == 100) return (uint32_t)(seed % GML_RNG_MOD);
+    value = seed + (int64_t)config->area_id * 80687 +
+        (int64_t)config->subarea * 56041 + (int64_t)config->loops * 90023;
+    value %= GML_RNG_MOD;
+    if (value < 0) value += GML_RNG_MOD;
+    if (config->area_id == 106) value = (config->subarea + 24u) % GML_RNG_MOD;
+    return (uint32_t)value;
+}
+
+static void place_walls_and_candidates(GenContext *ctx, NtLevelGenResult *result)
+{
+    int x, y, dx, dy;
+    size_t i;
+    uint16_t width = ctx->config->width, height = ctx->config->height;
+    for (y = 1; y < height - 1; ++y) for (x = 1; x < width - 1; ++x) {
+        i = cell_index((uint16_t)x, (uint16_t)y, width);
+        if (ctx->tiles[i] != NT_TILE_FLOOR) continue;
+        for (dy = -1; dy <= 1; ++dy) for (dx = -1; dx <= 1; ++dx) {
+            size_t neighbor;
+            int nx = x + dx, ny = y + dy;
+            if (!dx && !dy) continue;
+            neighbor = cell_index((uint16_t)nx, (uint16_t)ny, width);
+            if (ctx->tiles[neighbor] == NT_TILE_VOID)
+                ctx->tiles[neighbor] = NT_TILE_WALL;
+        }
+    }
+    for (y = 0; y < height; ++y) for (x = 0; x < width; ++x) {
+        int sx = x - result->start_x, sy = y - result->start_y;
+        i = cell_index((uint16_t)x, (uint16_t)y, width);
+        if (ctx->tiles[i] == NT_TILE_FLOOR) {
+            ctx->flags[i] |= NT_CANDIDATE_PROP | NT_CANDIDATE_CHEST;
+            if (sx * sx + sy * sy > 14) ctx->flags[i] |= NT_CANDIDATE_ENEMY;
+        }
+    }
+    i = cell_index(result->exit_x, result->exit_y, width);
+    ctx->flags[i] |= NT_CANDIDATE_EXIT;
+}
+
+bool nt_levelgen_generate(const NtLevelGenConfig *config,
+    uint8_t *tiles, size_t tile_capacity,
+    uint8_t *candidate_flags, size_t candidate_capacity,
+    NtLevelGenMaker *makers, size_t maker_capacity,
+    NtLevelGenResult *result)
+{
+    const NtAreaParams *area;
+    GenContext ctx;
+    uint16_t width, height;
+    size_t cells, i, frame;
+    int origin_x, origin_y;
+    unsigned max_subarea;
+
+    if (!config || !tiles || !candidate_flags || !makers || !maker_capacity || !result)
+        return false;
+    width = config->width; height = config->height;
+    if (width < 8 || height < 8) return false;
+    cells = (size_t)width * height;
+    if (cells > UINT16_MAX || tile_capacity < cells || candidate_capacity < cells)
+        return false;
+    area = nt_area_params_find(config->area_id, config->subarea);
+    if (!area) return false;
+
+    memset(tiles, 0, cells);
+    memset(candidate_flags, 0, cells);
+    memset(makers, 0, maker_capacity * sizeof(*makers));
+    memset(result, 0, sizeof(*result));
+    origin_x = width / 2;
+    origin_y = height / 2;
+    max_subarea = area->max_subarea;
+    if (config->area_id == 7 && config->subarea == max_subarea &&
+        origin_y < 52 && height >= 56)
+        origin_y = height - 8; /* Fit all 48 Throne Hall rows + 4 generator alcoves in grid. */
+    result->start_x = (uint16_t)origin_x;
+    result->start_y = (uint16_t)origin_y;
+    result->exit_x = (uint16_t)origin_x;
+    result->exit_y = (uint16_t)origin_y;
+    result->goal = area->generation_goal;
+    result->area_id = config->area_id;
+    result->subarea = config->subarea;
+    ctx.config = config; ctx.tiles = tiles; ctx.flags = candidate_flags;
+    ctx.makers = makers; ctx.maker_capacity = maker_capacity; ctx.cells = cells;
+    ctx.floor_count = 0; ctx.rng_state = level_seed(config); ctx.failed = 0;
+    ctx.origin_x = origin_x; ctx.origin_y = origin_y;
+
+    if (config->area_id == 0) {
+        int dx, dy, n;
+        for (dy = -1; dy <= 1; ++dy)
+            for (dx = -2; dx <= 2; ++dx)
+                (void)add_floor(&ctx, origin_x + dx, origin_y + dy);
+        for (n = 0; n < 7; ++n) (void)add_maker(&ctx, origin_x, origin_y, true);
+    }
+    if (config->area_id == 106 && config->subarea == max_subarea) {
+        create_fixed_layout(&ctx, config->area_id, config->subarea,
+            max_subarea, origin_x, origin_y);
+    } else {
+        if (config->area_id == 7 && config->subarea == max_subarea) {
+            (void)add_maker(&ctx, origin_x, origin_y, true);
+        } else {
+            (void)add_maker(&ctx, origin_x, origin_y, true);
+        }
+        (void)add_floor(&ctx, origin_x, origin_y);
+    }
+    if (ctx.failed) return false;
+
+    for (frame = 0; frame < NT_MAX_GENERATION_FRAMES && active_makers(&ctx); ++frame) {
+        size_t maker_count_before = active_makers(&ctx);
+        size_t processed = 0;
+        for (i = 0; i < ctx.maker_capacity && processed < maker_count_before; ++i) {
+            NtLevelGenMaker *maker = &makers[i];
+            if (!maker->active) continue;
+            processed++;
+            if (config->area_id == 7 && config->subarea == max_subarea) {
+                create_fixed_layout(&ctx, 7, config->subarea, max_subarea,
+                    maker->x, maker->y);
+                maker->active = 0;
+                continue;
+            }
+            if (ctx.floor_count > area->generation_goal) {
+                int dx = maker->x - origin_x, dy = maker->y - origin_y;
+                if (dx * dx + dy * dy > 3) {
+                    (void)add_floor(&ctx, maker->x, maker->y);
+                    (void)add_chest_marker(&ctx, maker->x, maker->y);
+                }
+                maker->active = 0;
+                continue;
+            }
+            make_floor_pattern(&ctx, maker, config->area_id,
+                config->subarea, max_subarea, (int)maker_count_before);
+            if (ctx.failed) return false;
+        }
+        result->frames++;
+        if (active_makers(&ctx) > result->maker_peak)
+            result->maker_peak = (uint16_t)active_makers(&ctx);
+        if (ctx.failed) return false;
+    }
+    if (active_makers(&ctx)) return false;
+
+    if (config->area_id == 7 && config->subarea == max_subarea &&
+        ctx.floor_count < area->generation_goal) {
+        /* GML fixed throne arena is intentionally below its nominal goal. */
+    }
+    if (config->area_id == 107) {
+        /* objects/GenCont/Alarm_2.gml:28-105: append 11x7 lower hall (with symmetric
+           GiantWeaponChest markers) and 10x7 upper hall to Y.V.'s Crib. */
+        int lowx = origin_x, lowy = -1;
+        int highx = origin_x, highy = (int)config->height;
+        int x, y;
+        for (y = 0; y < (int)config->height; ++y) {
+            for (x = 0; x < (int)config->width; ++x) {
+                if (tiles[(size_t)y * config->width + (size_t)x] != NT_TILE_FLOOR) continue;
+                if (y > lowy) { lowx = x; lowy = y; }
+                if (y < highy) { highx = x; highy = y; }
+            }
+        }
+        if (lowy >= 0) {
+            for (x = -5; x <= 5; ++x)
+                for (y = 1; y <= 7; ++y)
+                    (void)add_floor(&ctx, lowx + x, lowy + y);
+        }
+        if (highy < (int)config->height) {
+            for (x = -5; x < 5; ++x)
+                for (y = 0; y < 7; ++y)
+                    (void)add_floor(&ctx, highx + x, highy + 1 - y);
+        }
+        if (!ctx.floor_count) return false;
+        result->floor_count = ctx.floor_count;
+        place_walls_and_candidates(&ctx, result);
+        /* GenCont/Alarm_2.gml:68-69: exact symmetric GiantWeaponChest spots in lower 11x7 room. */
+        for (i = 0; i < (size_t)config->width * config->height; ++i)
+            candidate_flags[i] &= (uint8_t)~NT_CANDIDATE_CHEST;
+        if (lowy >= 0) {
+            (void)add_chest_marker(&ctx, lowx - 3, lowy + 2);
+            (void)add_chest_marker(&ctx, lowx + 3, lowy + 2);
+        }
+        return true;
+    }
+    if (!ctx.floor_count) return false;
+    result->floor_count = ctx.floor_count;
+    place_walls_and_candidates(&ctx, result);
+    return true;
+}
+
+bool nt_levelgen_connected(const uint8_t *tiles, uint16_t width,
+    uint16_t height, uint16_t *queue, size_t queue_capacity,
+    uint8_t *seen, size_t seen_capacity)
+{
+    size_t cells, total = 0, head = 0, tail = 0, i;
+    int x, y;
+    if (!tiles || !queue || !seen || width < 3 || height < 3) return false;
+    cells = (size_t)width * height;
+    if (cells > UINT16_MAX || queue_capacity < cells || seen_capacity < cells)
+        return false;
+    memset(seen, 0, cells);
+    for (i = 0; i < cells; ++i) if (tiles[i] == NT_TILE_FLOOR) total++;
+    if (!total) return false;
+    for (i = 0; i < cells; ++i) {
+        if (tiles[i] == NT_TILE_FLOOR) {
+            queue[tail++] = (uint16_t)i;
+            seen[i] = 1;
+            break;
+        }
+    }
+    while (head < tail) {
+        size_t cell = queue[head++];
+        x = (int)(cell % width); y = (int)(cell / width);
+#define VISIT_CELL(nx, ny) do { \
+    size_t _index = cell_index((uint16_t)(nx), (uint16_t)(ny), width); \
+    if (tiles[_index] == NT_TILE_FLOOR && !seen[_index]) { \
+        seen[_index] = 1; queue[tail++] = (uint16_t)_index; \
+    } \
+} while (0)
+        if (x > 0) VISIT_CELL(x - 1, y);
+        if (x + 1 < width) VISIT_CELL(x + 1, y);
+        if (y > 0) VISIT_CELL(x, y - 1);
+        if (y + 1 < height) VISIT_CELL(x, y + 1);
+#undef VISIT_CELL
+    }
+    return tail == total;
+}

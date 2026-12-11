@@ -1,0 +1,52 @@
+#ifndef NT_LEVELGEN_H
+#define NT_LEVELGEN_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "nt_area_params.h"
+
+enum {
+    NT_TILE_VOID = 0,
+    NT_TILE_FLOOR = 1,
+    NT_TILE_WALL = 2,
+    NT_CANDIDATE_PROP = 1u,
+    NT_CANDIDATE_CHEST = 2u,
+    NT_CANDIDATE_ENEMY = 4u,
+    NT_CANDIDATE_EXIT = 8u
+};
+
+typedef struct NtLevelGenConfig {
+    uint16_t width, height;
+    int16_t area_id;
+    uint8_t subarea;
+    uint16_t loops;
+    uint32_t seed;
+} NtLevelGenConfig;
+
+typedef struct NtLevelGenMaker {
+    int16_t x, y;
+    int16_t direction;
+    uint8_t active;
+} NtLevelGenMaker;
+
+typedef struct NtLevelGenResult {
+    uint16_t start_x, start_y;
+    uint16_t exit_x, exit_y;
+    uint16_t floor_count, goal;
+    uint16_t maker_peak, frames;
+    int16_t area_id;
+    uint8_t subarea;
+} NtLevelGenResult;
+
+/* Tiles use 0=void, 1=floor, 2=wall; candidate_flags is one byte per cell. */
+bool nt_levelgen_generate(const NtLevelGenConfig *config,
+    uint8_t *tiles, size_t tile_capacity,
+    uint8_t *candidate_flags, size_t candidate_capacity,
+    NtLevelGenMaker *makers, size_t maker_capacity,
+    NtLevelGenResult *result);
+
+/* Connectivity follows 32-pixel Floor adjacency; caller supplies scratch. */
+bool nt_levelgen_connected(const uint8_t *tiles, uint16_t width,
+    uint16_t height, uint16_t *queue, size_t queue_capacity,
+    uint8_t *seen, size_t seen_capacity);
+#endif
