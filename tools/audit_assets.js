@@ -1,0 +1,12 @@
+﻿const fs = require('node:fs');
+const path = require('node:path');
+const portDir = path.resolve(__dirname, '..');
+const root = path.resolve(portDir, '..', 'nt-recreated-public');
+function filesUnder(dir) { if (!fs.existsSync(dir)) return []; const out=[]; const stack=[dir]; while(stack.length){const cur=stack.pop(); for(const e of fs.readdirSync(cur,{withFileTypes:true})){const f=path.join(cur,e.name); if(e.isDirectory()) stack.push(f); else out.push(f);}} return out; }
+function parseYY(file){return JSON.parse(fs.readFileSync(file,'utf8').replace(/,(?=\s*[\]}])/g,''));}
+const missingSprites=[];
+for(const yy of filesUnder(path.join(root,'sprites')).filter(f=>f.endsWith('.yy')&&!f.split(path.sep).includes('layers'))){let m; try{m=parseYY(yy);}catch{missingSprites.push(`${path.basename(path.dirname(yy))}: invalid sprite metadata`);continue;} const dir=path.dirname(yy); const present=new Set(filesUnder(dir).filter(f=>/\.(png|qoi|bz2)$/i.test(f)).map(f=>path.basename(f,path.extname(f)))); for(const fr of (Array.isArray(m.frames)?m.frames:[])){const id=typeof fr==='string'?fr:(fr.name||fr.id||''); if(id&&!present.has(id))missingSprites.push(`${path.basename(dir)}/${id}`);}}
+const missingSounds=[];
+for(const yy of filesUnder(path.join(root,'sounds')).filter(f=>f.endsWith('.yy'))){let m; try{m=parseYY(yy);}catch{missingSounds.push(`${path.basename(path.dirname(yy))}: invalid sound metadata`);continue;} const sf=m.soundFile; if(!sf){missingSounds.push(`${path.basename(path.dirname(yy))}: no soundFile in metadata`);continue;} if(!fs.existsSync(path.resolve(path.dirname(yy),sf)))missingSounds.push(`${path.basename(path.dirname(yy))}/${sf}`);}
+const report=['# Extracción local de assets: auditoría de faltantes','','Generado comparando recursos `.yy` con archivos locales. No copia assets. Los candidatos `.qoi`/`.bz2` cuentan como presentes, pero aún requieren conversión para 3DS. La lista refleja el checkout/extracción disponibles al ejecutar.','',`## Sprites sin frame extraído (${missingSprites.length})`,'',...(missingSprites.length?missingSprites.map(x=>`- ${x}`):['- Ninguno detectado.']),'',`## Sonidos sin archivo referido por metadata (${missingSounds.length})`,'',...(missingSounds.length?missingSounds.map(x=>`- ${x}`):['- Ninguno detectado.']),''].join('\n');
+fs.writeFileSync(path.join(portDir,'reports','ASSET_AUDIT.md'),report); console.log(`Auditoría: ${missingSprites.length} sprites y ${missingSounds.length} sonidos sin recurso local.`);
