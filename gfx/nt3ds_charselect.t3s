@@ -1,0 +1,26 @@
+--atlas -f rgba4444 -z auto
+nt3ds_area_sprites/cs_icon_1.png
+nt3ds_area_sprites/cs_icon_2.png
+nt3ds_area_sprites/cs_icon_3.png
+nt3ds_area_sprites/cs_icon_4.png
+nt3ds_area_sprites/cs_icon_5.png
+nt3ds_area_sprites/cs_icon_6.png
+nt3ds_area_sprites/cs_icon_7.png
+nt3ds_area_sprites/cs_icon_8.png
+nt3ds_area_sprites/cs_icon_9.png
+nt3ds_area_sprites/cs_icon_10.png
+nt3ds_area_sprites/cs_icon_11.png
+nt3ds_area_sprites/cs_icon_12.png
+nt3ds_area_sprites/cs_splat_0.png
+nt3ds_area_sprites/cs_portrait_1.png
+nt3ds_area_sprites/cs_portrait_2.png
+nt3ds_area_sprites/cs_portrait_3.png
+nt3ds_area_sprites/cs_portrait_4.png
+nt3ds_area_sprites/cs_portrait_5.png
+nt3ds_area_sprites/cs_portrait_6.png
+nt3ds_area_sprites/cs_portrait_7.png
+nt3ds_area_sprites/cs_portrait_8.png
+nt3ds_area_sprites/cs_portrait_9.png
+nt3ds_area_sprites/cs_portrait_10.png
+nt3ds_area_sprites/cs_portrait_11.png
+nt3ds_area_sprites/cs_portrait_12.png
