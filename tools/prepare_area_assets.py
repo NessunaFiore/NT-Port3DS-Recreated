@@ -107,20 +107,20 @@ SPAWN_ALIAS = {
 }
 
 AREA_EXTRA_ENEMIES = {
-    1: ["GoldScorpion", "RadMaggot", "Barrel", "RadChest", "RadMaggotChest"],
-    2: ["FastRat", "RatkingRage", "SuperFrog", "FrogEgg", "ToxicBarrel", "RadChest", "RadMaggotChest"],
-    3: ["RadChest", "RadMaggotChest"],
-    4: ["RadChest", "RadMaggotChest"],
-    5: ["SnowBotCar", "GoldSnowTank", "SnowMan", "Bandit", "RadChest", "RadMaggotChest"],
-    6: ["Turret", "RadChest", "RadMaggotChest"],
-    7: ["Grunt", "Inspector", "Shielder", "EliteGrunt", "EliteInspector", "EliteShielder", "RadChest", "RadMaggotChest"],
-    100: ["CrownGuardian", "RadChest", "RadMaggotChest"],
-    101: ["WaterMine", "RadChest", "RadMaggotChest"],
-    102: ["Rat", "RadChest", "RadMaggotChest"],
-    103: ["GoldBarrel", "RadChest", "RadMaggotChest"],
-    104: ["RadChest", "RadMaggotChest"],
-    105: ["JungleAssassin", "RadChest", "RadMaggotChest"],
-    106: ["PopoFreak", "RadChest", "RadMaggotChest"],
+    1: ["GoldScorpion", "RadMaggot", "Barrel", "RadChest", "RadChestBig", "RadMaggotChest"],
+    2: ["FastRat", "RatkingRage", "SuperFrog", "FrogEgg", "ToxicBarrel", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
+    3: ["SnowBotRedCar", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
+    4: ["Gator", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
+    5: ["SnowBotCar", "GoldSnowTank", "SnowMan", "Bandit", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
+    6: ["Turret", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
+    7: ["Grunt", "Inspector", "Shielder", "EliteGrunt", "EliteInspector", "EliteShielder", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
+    100: ["CrownGuardian", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
+    101: ["WaterMine", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
+    102: ["Rat", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
+    103: ["GoldBarrel", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
+    104: ["RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
+    105: ["JungleAssassin", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
+    106: ["PopoFreak", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
 }
 
 ENEMY_SPRITE_OVERRIDES = {
@@ -129,6 +129,19 @@ ENEMY_SPRITE_OVERRIDES = {
         "walk": "sprSnowBotCarWalk",
         "hurt": "sprSnowBotCarHurt",
         "fire": "sprSnowBotCarThrow",
+    },
+    "SnowBotRedCar": {
+        "idle": "sprSnowBotRedCarIdle",
+        "walk": "sprSnowBotRedCarWalk",
+        "hurt": "sprSnowBotRedCarHurt",
+        "dead": "sprSnowBotDead",
+        "fire": "sprSnowBotRedCarThrow",
+    },
+    "SnowTank": {
+        "tell": "sprSnowTankExplode",
+    },
+    "GoldSnowTank": {
+        "tell": "sprGoldTankExplode",
     },
     "RatkingRage": {
         "idle": "sprRatkingRageWait",
@@ -156,6 +169,13 @@ ENEMY_SPRITE_OVERRIDES = {
     },
     "JungleAssassin": {
         "tell": "sprJungleAssassinHide",
+    },
+    "BigMaggot": {
+        "tell": "sprBigMaggotBurrow",
+        "fire": "sprBigMaggotAppear",
+    },
+    "MaggotSpawn": {
+        "tell": "sprMSpawnChrg",
     },
 }
 
@@ -201,10 +221,12 @@ def area_enemy_objects(area_id: int, area_macro: str) -> list[str]:
     for name in dict.fromkeys(names):
         chain = object_chain(name)
         if not chain:
+            if name in ENEMY_SPRITE_OVERRIDES:
+                filtered.append(name)
             continue
         if "bossenemy" in chain:
             continue
-        if "enemy" in chain or name in ("Barrel", "GoldBarrel", "ToxicBarrel", "RadChest", "RadMaggotChest", "SnowMan", "WaterMine"):
+        if "enemy" in chain or name in ENEMY_SPRITE_OVERRIDES or name in ("Barrel", "GoldBarrel", "ToxicBarrel", "RadChest", "RadChestBig", "RadMaggotChest", "SnowMan", "WaterMine"):
             filtered.append(name)
     return filtered
 
@@ -286,24 +308,182 @@ def main() -> None:
     missing = []
     enemy_missing = []
     atlases = []
+    AREA_CORRIDOR_DECAL = {
+        0: "sprNightBones", 1: "sprBones", 2: "sprSewerDecal", 3: "sprScrapDecal",
+        4: "sprCaveDecal", 5: "sprIceDecal", 101: "sprCoral", 104: "sprInvCaveDecal",
+        105: "sprJungleDecal",
+    }
+    AREA_TOP_DECAL = {
+        0: "sprNightDesertTopDecal", 1: "sprDesertTopDecal", 2: "sprTopDecalSewers",
+        3: "sprTopDecalScrapyard", 4: "sprTopDecalCave", 5: "sprTopDecalCity",
+        7: "sprPalaceTopDecal", 102: "sprTopDecalPizzaSewers", 104: "sprTopDecalInvCave",
+        105: "sprTopDecalJungle", 106: "sprTopPot",
+    }
+    # (name, idle_spr, hurt_spr, dead_spr, areas_tuple)
+    PROP_SPRITE_DEFS = [
+        ("NightCactus",          "sprNightCactus",          "sprNightCactusHurt",      "sprNightCactusDead",      (0,)),
+        ("NightCactus2",         "sprNightCactus2",         "sprNightCactus2Hurt",     "sprNightCactus2Dead",     (0,)),
+        ("NightCactus3",         "sprNightCactus3",         "sprNightCactus3Hurt",     "sprNightCactus3Dead",     (0,)),
+        ("NightBonePile",        "sprNightBonePileIdle",    "sprNightBonePileHurt",    "sprNightBonePileDead",    (0,)),
+        ("Cactus",               "sprCactus",               "sprCactusHurt",           "sprCactusDead",           (1,)),
+        ("Cactus2",              "sprCactus2",              "sprCactus2Hurt",          "sprCactus2Dead",          (1,)),
+        ("Cactus3",              "sprCactus3",              "sprCactus3Hurt",          "sprCactus3Dead",          (1,)),
+        ("CactusB",              "sprCactusB",              "sprCactusBHurt",          "sprCactusBDead",          (1,)),
+        ("CactusB2",             "sprCactusB2",             "sprCactusB2Hurt",         "sprCactusB2Dead",         (1,)),
+        ("CactusB3",             "sprCactusB3",             "sprCactusB3Hurt",         "sprCactusB3Dead",         (1,)),
+        ("BonePile",             "sprBonePileIdle",         "sprBonePileHurt",         "sprBonePileDead",         (1, 4, 104)),
+        ("BigSkull",             "sprBigSkullOpen",         "sprBigSkullHurt",         "sprBigSkullDead",         (1,)),
+        ("Barrel",               "sprBarrel",               "sprBarrelHurt",           "sprBarrelDead",           (1,)),
+        ("Pipe",                 "sprSewerPipe",            "sprSewerPipeHurt",        "sprSewerPipeDead",        (2,)),
+        ("ToxicBarrel",          "sprToxicBarrel",          "sprToxicBarrelHurt",      "sprToxicBarrelDead",      (2,)),
+        ("Tires",                "sprTires",                "sprTiresHurt",            "sprTiresDead",            (3,)),
+        ("Car",                  "sprCarIdle",              "sprCarHurt",              "sprScorchmark",           (3, 5)),
+        ("CarVenus",             "sprVenusCar",             "sprVenusCarHurt",         "sprScorchmark",           (3,)),
+        ("Trap",                 "sprTrap",                 "sprTrap",                 "sprTrap",                 (3,)),
+        ("Crystal",              "sprCrystalProp",          "sprCrystalPropHurt",      "sprCrystalPropDead",      (4,)),
+        ("Cocoon",               "sprCocoon",               "sprCocoonHurt",           "sprCocoonDead",           (4,)),
+        ("SnowMan",              "sprSnowMan",              "sprSnowManHurt",          "sprSnowManDead",          (5,)),
+        ("FrozenCar",            "sprFrozenCar",            "sprFrozenCarHurt",        "sprScorchmark",           (5,)),
+        ("SodaMachine",          "sprSodaMachine",          "sprSodaMachineHurt",      "sprSodaMachineDead",      (5,)),
+        ("StreetLight",          "sprStreetLight",          "sprStreetLightHurt",      "sprStreetLightDead",      (5,)),
+        ("Hydrant",              "sprHydrant",              "sprHydrantHurt",          "sprHydrantDead",          (5,)),
+        ("Tube",                 "sprTube",                 "sprTubeHurt",             "sprTubeDead",             (6,)),
+        ("MutantTube",           "sprMutantTube",           "sprMutantTubeHurt",       "sprMutantTubeDead",       (6,)),
+        ("Pillar",               "sprNuclearPillar",        "sprNuclearPillarHurt",    "sprNuclearPillarDead",    (7,)),
+        ("SmallGenerator",       "sprSmallGenerator",       "sprSmallGeneratorHurt",   "sprSmallGeneratorDead",   (7,)),
+        ("ThroneStatue",         "sprThroneStatue",         "sprThroneStatue",         "sprThroneStatueDead",     (7,)),
+        ("BigGeneratorInactive", "sprBigGeneratorInactive", "sprBigGeneratorInactive", "sprBigGeneratorDead",     (7,)),
+        ("Torch",                "sprTorch",                "sprTorchHurt",            "sprTorchDead",            (100,)),
+        ("CrownPed",             "sprCrownPedIdle",         "sprCrownPedIdle",         "sprCrownPedIdle",         (100,)),
+        ("VaultStatue",          "sprVaultStatue",          "sprVaultStatue",          "sprVaultStatue",          (100,)),
+        ("ProtoChest",           "sprProtoChest",           "sprProtoChest",           "sprProtoChestOpen",       (100,)),
+        ("Anchor",               "sprAnchor",               "sprAnchorHurt",           "sprAnchorDead",           (101,)),
+        ("WaterPlant",           "sprWaterPlant",           "sprWaterPlantHurt",       "sprWaterPlantDead",       (101,)),
+        ("OasisBarrel",          "sprOasisBarrel",          "sprOasisBarrelHurt",      "sprOasisBarrelDead",      (101,)),
+        ("WaterMine",            "sprWaterMine",            "sprWaterMineHurt",        "sprWaterMineDead",        (101,)),
+        ("PizzaBox",             "sprPizzaBox",             "sprPizzaBoxHurt",         "sprPizzaBoxDead",         (102,)),
+        ("MoneyPile",            "sprMoneyPile",            "sprMoneyPileHurt",        "sprMoneyPileDead",        (103, 107)),
+        ("YVStatue",             "sprYVStatue",             "sprYVStatueHurt",         "sprYVStatueDead",         (103,)),
+        ("GoldBarrel",           "sprGoldBarrel",           "sprGoldBarrelHurt",       "sprGoldBarrelDead",       (103,)),
+        ("BigFlower",            "sprBigFlowerIdle",        "sprBigFlowerHurt",        "sprBigFlowerDead",        (105,)),
+        ("Bush",                 "sprBushIdle",             "sprBushHurt",             "sprBushDead",             (105,)),
+        ("PlantPot",             "sprPlantPotIdle",         "sprPlantPotHurt",         "sprPlantPotDead",         (106,)),
+        ("CarVenusFixed",        "sprVenusCarFixed",        "sprVenusCarFixedHurt",    "sprScorchmark",           (107,)),
+        ("VenuzTV",              "sprVenuzTV",              "sprVenuzTVHurt",          "sprVenuzTVDead",          (107,)),
+        ("VenuzCouch",           "sprVenuzCouch",           "sprVenuzCouch",           "sprVenuzCouchDead",       (107,)),
+    ]
+    SPLIT_WORLD_AREAS = {5, 7}  # Only areas empirically exceeding 1024x1024 in tex3ds
     for area_name, area_id in get_areas():
         frames: list[Path] = []
+        world_frames: list[Path] = []
+        split_world = area_id in SPLIT_WORLD_AREAS
+        target_world = world_frames if split_world else frames
         row: dict = {"area_id": area_id, "name": area_name.removeprefix("area_"),
-                     "atlas": f"nt3ds_area_{area_id}.t3x"}
+                     "atlas": f"nt3ds_area_{area_id}.t3x",
+                     "world_romfs_path": f'"romfs:/gfx/nt3ds_world_{area_id}.t3x"' if split_world else "NULL"}
         for suffix, sprite in (("floor", f"sprFloor{area_id}"),
+                               ("floor_b", f"sprFloor{area_id}B" if area_id != 0 else f"sprFloor{area_id}"),
                                ("wall", f"sprWall{area_id}Bot"),
                                ("wall_top", f"sprWall{area_id}Top"),
-                               ("bullet1", "sprBullet1"),
-                               ("bullet2", "sprBullet2")):
-            if suffix in ("bullet1", "bullet2"):
-                bpaths, reason = png_frames(sprite)
-                # Frame 0 of sprBullet1/sprBullet2 is the 1-tick muzzle flash; frame 1 is the flying projectile!
-                src = bpaths[-1] if bpaths else None
+                               ("wall_out", f"sprWall{area_id}Out"),
+                               ("wall_trans", f"sprWall{area_id}Trans"),
+                               ("floor_explo", f"sprFloor{area_id}Explo"),
+                               ("debris", f"sprDebris{area_id}")):
+            paths, reason = png_frames(sprite)
+            if not paths:
+                paths = [OUT_SPRITES / f"area_{area_id}_{suffix}_placeholder.png"]
+                placeholder(paths[0], area_id + len(suffix))
+                missing.append((sprite, reason))
+            elif any("missing.png" in path.name for path in paths):
+                missing.append((sprite, "one or more extracted PNG frames missing; placeholders substituted"))
+            row[f"{suffix}_frame"] = len(target_world)
+            row[f"{suffix}_count"] = len(paths)
+            if suffix == "floor_b":
+                row["floor_b_origin"] = sprite_origin(sprite)
+            for frame_index, src in enumerate(paths):
+                dest = OUT_SPRITES / f"area_{area_id}_{suffix}_{frame_index}.png"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                    dest.write_bytes(src.read_bytes())
+                target_world.append(dest)
+        # Floor/Create_0.gml:34-39: Frozen City (area 5) spawns sprSnowFloor under sprFloor5B
+        if area_id == 5:
+            sf_paths, sf_reason = png_frames("sprSnowFloor")
+            if not sf_paths:
+                sf_paths = [OUT_SPRITES / "area_5_snow_floor_placeholder.png"]
+                placeholder(sf_paths[0], 55)
+                missing.append(("sprSnowFloor", sf_reason))
+            row["snow_floor_frame"] = len(target_world)
+            row["snow_floor_count"] = len(sf_paths)
+            row["snow_floor_origin"] = sprite_origin("sprSnowFloor")
+            for frame_index, src in enumerate(sf_paths):
+                dest = OUT_SPRITES / f"area_5_snow_floor_{frame_index}.png"
+                if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                    dest.write_bytes(src.read_bytes())
+                target_world.append(dest)
+        else:
+            row["snow_floor_frame"] = 0
+            row["snow_floor_count"] = 0
+            row["snow_floor_origin"] = (0, 0)
+        # Pack Etapa D area decorations (Detail, corridor Bones/Decal, TopDecal/TopPot) into target_world
+        for dec_key, dec_spr in (
+            ("detail", f"sprDetail{area_id}" if (area_id <= 6 or area_id in (101, 102, 104)) else None),
+            ("corridor_decal", AREA_CORRIDOR_DECAL.get(area_id)),
+            ("top_decal", AREA_TOP_DECAL.get(area_id)),
+            ("scorch", "sprScorchTop"),
+            ("soda_can", "sprSodaCan" if area_id == 5 else None),
+            ("carpet", "sprCarpet" if area_id == 7 else ("sprVenuzCarpet" if area_id == 107 else None)),
+        ):
+            if dec_spr:
+                dpaths, dreason = png_frames(dec_spr)
+                if dpaths:
+                    row[f"{dec_key}_frame"] = len(target_world)
+                    row[f"{dec_key}_count"] = len(dpaths)
+                    row[f"{dec_key}_origin"] = sprite_origin(dec_spr)
+                    for fi, src in enumerate(dpaths):
+                        dest = OUT_SPRITES / f"area_{area_id}_{dec_key}_{fi}.png"
+                        if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                            dest.write_bytes(src.read_bytes())
+                        target_world.append(dest)
+                else:
+                    row[f"{dec_key}_frame"] = 0
+                    row[f"{dec_key}_count"] = 0
+                    row[f"{dec_key}_origin"] = (0, 0)
+                    missing.append((dec_spr, dreason))
             else:
-                src, reason = first_png(sprite)
+                row[f"{dec_key}_frame"] = 0
+                row[f"{dec_key}_count"] = 0
+                row[f"{dec_key}_origin"] = (0, 0)
+        # Pack Etapa D area props (idle/hurt/dead) into target_world
+        prop_entries = []
+        for pname, p_idle, p_hurt, p_dead, pareas in PROP_SPRITE_DEFS:
+            if area_id not in pareas:
+                continue
+            pe: dict = {"name": pname}
+            for st_key, spr_name in (("idle", p_idle), ("hurt", p_hurt), ("dead", p_dead)):
+                ppaths, preason = png_frames(spr_name)
+                if not ppaths:
+                    ppaths = [OUT_SPRITES / f"area_{area_id}_prop_{pname}_{st_key}_placeholder.png"]
+                    placeholder(ppaths[0], area_id + len(pname) + len(st_key))
+                    missing.append((spr_name, preason or "missing prop sprite"))
+                pe[f"{st_key}_frame"] = len(target_world)
+                pe[f"{st_key}_count"] = len(ppaths)
+                pe[f"{st_key}_origin"] = sprite_origin(spr_name)
+                for fi, src in enumerate(ppaths):
+                    dest = OUT_SPRITES / f"area_{area_id}_prop_{pname}_{st_key}_{fi}.png"
+                    if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                        dest.write_bytes(src.read_bytes())
+                    target_world.append(dest)
+            prop_entries.append(pe)
+        row["prop_entries"] = prop_entries
+        for suffix, sprite in (("bullet1", "sprBullet1"),
+                               ("bullet2", "sprBullet2")):
+            bpaths, reason = png_frames(sprite)
+            # Frame 0 of sprBullet1/sprBullet2 is the 1-tick muzzle flash; frame 1 is the flying projectile!
+            src = bpaths[-1] if bpaths else None
             dest = OUT_SPRITES / f"area_{area_id}_{suffix}.png"
             if src is None:
-                placeholder(dest, area_id + (0 if suffix == "floor" else 1))
+                placeholder(dest, area_id + 1)
                 missing.append((sprite, reason))
             else:
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -524,7 +704,9 @@ def main() -> None:
             ("IDPDBullet", "sprIDPDBullet"),
             ("PopoSlug", "sprPopoSlug"),
             ("PopoPlasma", "sprPopoPlasma"),
-            ("JockRocket", "sprGoldRocket"),
+            ("JockRocket", "sprJockRocket"),
+            ("GoldRocket", "sprGoldRocket"),
+            ("PopoRocket", "sprPopoRocket"),
             ("Fireball", "sprFireBall"),
             ("GuardianBullet", "sprGuardianBullet"),
             ("ExploguardianBullet", "sprHorrorBullet"),
@@ -534,6 +716,8 @@ def main() -> None:
             ("EliteShield", "sprEliteShielderShieldAppear"),
             ("PopoSlash", "sprPopoSlash"),
         )
+        if area_id in (3, 5):
+            extra_enemy_sprites = extra_enemy_sprites + (("RedCarThrow", "sprCarThrown"),)
         for projectile_name, sprite_name in extra_enemy_sprites:
             paths, reason = png_frames(sprite_name)
             if not paths:
@@ -622,8 +806,17 @@ def main() -> None:
         atlas_path = OUT_GFX / atlas_name
         text = ("--atlas -f rgba4444 -z auto\n" +
                 "\n".join(f"nt3ds_area_sprites/{path.name}" for path in frames) + "\n")
-        atlas_path.write_text(text, encoding="utf-8", newline="\n")
+        if not atlas_path.is_file() or atlas_path.read_text(encoding="utf-8") != text:
+            atlas_path.write_text(text, encoding="utf-8", newline="\n")
         atlases.append(atlas_name)
+        if split_world:
+            world_atlas_name = f"nt3ds_world_{area_id}.t3s"
+            world_atlas_path = OUT_GFX / world_atlas_name
+            wtext = ("--atlas -f rgba4444 -z auto\n" +
+                     "\n".join(f"nt3ds_area_sprites/{path.name}" for path in world_frames) + "\n")
+            if not world_atlas_path.is_file() or world_atlas_path.read_text(encoding="utf-8") != wtext:
+                world_atlas_path.write_text(wtext, encoding="utf-8", newline="\n")
+            atlases.append(world_atlas_name)
         entries.append(row)
 
     # Build shared playable character animation atlas (all 12 mutants: Idle/Walk/Hurt/Dead)
@@ -728,13 +921,39 @@ typedef struct NtEnemyAtlasSprite {
     int16_t dead_origin_x, dead_origin_y;
     int16_t fire_origin_x, fire_origin_y, tell_origin_x, tell_origin_y;
 } NtEnemyAtlasSprite;
+typedef struct NtPropAtlasSprite {
+    const char *name;
+    uint16_t idle_frame, idle_count, hurt_frame, hurt_count, dead_frame, dead_count;
+    int16_t idle_origin_x, idle_origin_y, hurt_origin_x, hurt_origin_y, dead_origin_x, dead_origin_y;
+} NtPropAtlasSprite;
 typedef struct NtAreaAtlas {
     int16_t area_id;
     const char *name;
     const char *romfs_path;
-    uint16_t floor_frame;
-    uint16_t wall_frame;
-    uint16_t wall_top_frame;
+    const char *world_romfs_path;
+    uint16_t floor_frame, floor_count;
+    uint16_t floor_b_frame, floor_b_count;
+    int16_t floor_b_origin_x, floor_b_origin_y;
+    uint16_t snow_floor_frame, snow_floor_count;
+    int16_t snow_floor_origin_x, snow_floor_origin_y;
+    uint16_t detail_frame, detail_count;
+    int16_t detail_origin_x, detail_origin_y;
+    uint16_t corridor_decal_frame, corridor_decal_count;
+    int16_t corridor_decal_origin_x, corridor_decal_origin_y;
+    uint16_t top_decal_frame, top_decal_count;
+    int16_t top_decal_origin_x, top_decal_origin_y;
+    uint16_t scorch_frame, scorch_count;
+    int16_t scorch_origin_x, scorch_origin_y;
+    uint16_t soda_can_frame, soda_can_count;
+    int16_t soda_can_origin_x, soda_can_origin_y;
+    uint16_t carpet_frame, carpet_count;
+    int16_t carpet_origin_x, carpet_origin_y;
+    uint16_t wall_frame, wall_count;
+    uint16_t wall_top_frame, wall_top_count;
+    uint16_t wall_out_frame, wall_out_count;
+    uint16_t wall_trans_frame, wall_trans_count;
+    uint16_t floor_explo_frame, floor_explo_count;
+    uint16_t debris_frame, debris_count;
     uint16_t player_frame;
     uint16_t bullet1_frame;
     uint16_t bullet2_frame;
@@ -792,11 +1011,14 @@ typedef struct NtAreaAtlas {
     uint16_t enemy_popo_slug_frame, enemy_popo_slug_count;
     uint16_t enemy_popo_plasma_frame, enemy_popo_plasma_count;
     uint16_t enemy_jock_rocket_frame, enemy_jock_rocket_count;
+    uint16_t enemy_gold_rocket_frame, enemy_gold_rocket_count;
+    uint16_t enemy_popo_rocket_frame, enemy_popo_rocket_count;
     uint16_t enemy_fireball_frame, enemy_fireball_count;
     uint16_t enemy_guardian_bullet_frame, enemy_guardian_bullet_count;
     uint16_t enemy_explo_guardian_bullet_frame, enemy_explo_guardian_bullet_count;
     uint16_t enemy_laser_frame, enemy_laser_count;
     uint16_t enemy_car_throw_frame, enemy_car_throw_count;
+    uint16_t enemy_red_car_throw_frame, enemy_red_car_throw_count;
     uint16_t enemy_popo_shield_frame, enemy_popo_shield_count;
     uint16_t enemy_elite_shield_frame, enemy_elite_shield_count;
     uint16_t enemy_popo_slash_frame, enemy_popo_slash_count;
@@ -850,6 +1072,7 @@ typedef struct NtAreaAtlas {
         super_mimic_origin_x, super_mimic_origin_y;
     NtEnemyAtlasSprite mimic_sprites[3];
     uint16_t enemy_sprite_offset, enemy_sprite_count;
+    uint16_t prop_sprite_offset, prop_sprite_count;
 } NtAreaAtlas;
 typedef struct NtCharacterAtlasSprite {
     uint8_t race_id;
@@ -871,12 +1094,15 @@ extern const NtEnemyAtlasSprite nt_area1_enemy_sprites[];
 extern const size_t nt_area1_enemy_sprite_count;
 extern const NtEnemyAtlasSprite nt_world_enemy_sprites[];
 extern const size_t nt_world_enemy_sprite_count;
+extern const NtPropAtlasSprite nt_world_prop_sprites[];
+extern const size_t nt_world_prop_sprite_count;
 extern const NtCharacterAtlasSprite nt_character_sprites[];
 extern const size_t nt_character_sprite_count;
 extern const NtCharSelectAtlas nt_charselect_atlas;
 const NtAreaAtlas *nt_area_atlas_find(int area_id);
 const NtEnemyAtlasSprite *nt_area1_enemy_sprite_find(const char *name);
 const NtEnemyAtlasSprite *nt_area_enemy_sprite_find(int area_id, const char *name);
+const NtPropAtlasSprite *nt_area_prop_sprite_find(int area_id, const char *name);
 const NtEnemyAtlasSprite *nt_area_mimic_sprite_find(int area_id, const char *name);
 const NtCharacterAtlasSprite *nt_character_sprite_find(uint8_t race_id);
 #endif
@@ -900,12 +1126,49 @@ const NtCharacterAtlasSprite *nt_character_sprite_find(uint8_t race_id);
             source_lines.append(f'    {format_enemy_struct_literal(enemy)},')
             world_offset += 1
     source_lines.extend(("};", "const size_t nt_world_enemy_sprite_count = sizeof(nt_world_enemy_sprites) / sizeof(nt_world_enemy_sprites[0]);"))
+    prop_offset = 0
+    source_lines.append("const NtPropAtlasSprite nt_world_prop_sprites[] = {")
+    for row in entries:
+        row["prop_sprite_offset"] = prop_offset
+        row["prop_sprite_count"] = len(row["prop_entries"])
+        for pe in row["prop_entries"]:
+            source_lines.append(
+                f'    {{"{pe["name"]}", {pe["idle_frame"]}, {pe["idle_count"]}, '
+                f'{pe["hurt_frame"]}, {pe["hurt_count"]}, {pe["dead_frame"]}, {pe["dead_count"]}, '
+                f'{pe["idle_origin"][0]}, {pe["idle_origin"][1]}, '
+                f'{pe["hurt_origin"][0]}, {pe["hurt_origin"][1]}, '
+                f'{pe["dead_origin"][0]}, {pe["dead_origin"][1]}}},'
+            )
+            prop_offset += 1
+    source_lines.extend(("};", "const size_t nt_world_prop_sprite_count = sizeof(nt_world_prop_sprites) / sizeof(nt_world_prop_sprites[0]);"))
     source_lines.extend(("", "const NtAreaAtlas nt_area_atlases[] = {"))
     for row in entries:
         mimic_literals = ", ".join(format_enemy_struct_literal(m) for m in row["mimic_entries"])
         source_lines.append(
-            f'    {{{row["area_id"]}, "{row["name"]}", "romfs:/gfx/nt3ds_area_{row["area_id"]}.t3x", '
-            f'{row["floor_frame"]}, {row["wall_frame"]}, {row["wall_top_frame"]}, '
+            f'    {{{row["area_id"]}, "{row["name"]}", "romfs:/gfx/nt3ds_area_{row["area_id"]}.t3x", {row["world_romfs_path"]}, '
+            f'{row["floor_frame"]}, {row["floor_count"]}, '
+            f'{row["floor_b_frame"]}, {row["floor_b_count"]}, '
+            f'{row["floor_b_origin"][0]}, {row["floor_b_origin"][1]}, '
+            f'{row["snow_floor_frame"]}, {row["snow_floor_count"]}, '
+            f'{row["snow_floor_origin"][0]}, {row["snow_floor_origin"][1]}, '
+            f'{row["detail_frame"]}, {row["detail_count"]}, '
+            f'{row["detail_origin"][0]}, {row["detail_origin"][1]}, '
+            f'{row["corridor_decal_frame"]}, {row["corridor_decal_count"]}, '
+            f'{row["corridor_decal_origin"][0]}, {row["corridor_decal_origin"][1]}, '
+            f'{row["top_decal_frame"]}, {row["top_decal_count"]}, '
+            f'{row["top_decal_origin"][0]}, {row["top_decal_origin"][1]}, '
+            f'{row["scorch_frame"]}, {row["scorch_count"]}, '
+            f'{row["scorch_origin"][0]}, {row["scorch_origin"][1]}, '
+            f'{row["soda_can_frame"]}, {row["soda_can_count"]}, '
+            f'{row["soda_can_origin"][0]}, {row["soda_can_origin"][1]}, '
+            f'{row["carpet_frame"]}, {row["carpet_count"]}, '
+            f'{row["carpet_origin"][0]}, {row["carpet_origin"][1]}, '
+            f'{row["wall_frame"]}, {row["wall_count"]}, '
+            f'{row["wall_top_frame"]}, {row["wall_top_count"]}, '
+            f'{row["wall_out_frame"]}, {row["wall_out_count"]}, '
+            f'{row["wall_trans_frame"]}, {row["wall_trans_count"]}, '
+            f'{row["floor_explo_frame"]}, {row["floor_explo_count"]}, '
+            f'{row["debris_frame"]}, {row["debris_count"]}, '
             f'{row["player_frame"]}, {row["bullet1_frame"]}, {row["bullet2_frame"]}, '
             f'{row["bullet2_disappear_frame"]}, {row["bullet2_disappear_count"]}, '
             f'{row["bullet_hit_frame"]}, {row["bullet_hit_count"]}, '
@@ -957,11 +1220,14 @@ const NtCharacterAtlasSprite *nt_character_sprite_find(uint8_t race_id);
             f'{row.get("PopoSlug_frame", 0)}, {row.get("PopoSlug_count", 0)}, '
             f'{row.get("PopoPlasma_frame", 0)}, {row.get("PopoPlasma_count", 0)}, '
             f'{row.get("JockRocket_frame", 0)}, {row.get("JockRocket_count", 0)}, '
+            f'{row.get("GoldRocket_frame", 0)}, {row.get("GoldRocket_count", 0)}, '
+            f'{row.get("PopoRocket_frame", 0)}, {row.get("PopoRocket_count", 0)}, '
             f'{row.get("Fireball_frame", 0)}, {row.get("Fireball_count", 0)}, '
             f'{row.get("GuardianBullet_frame", 0)}, {row.get("GuardianBullet_count", 0)}, '
             f'{row.get("ExploguardianBullet_frame", 0)}, {row.get("ExploguardianBullet_count", 0)}, '
             f'{row.get("EnemyLaser_frame", 0)}, {row.get("EnemyLaser_count", 0)}, '
             f'{row.get("CarThrow_frame", 0)}, {row.get("CarThrow_count", 0)}, '
+            f'{row.get("RedCarThrow_frame", 0)}, {row.get("RedCarThrow_count", 0)}, '
             f'{row.get("PopoShield_frame", 0)}, {row.get("PopoShield_count", 0)}, '
             f'{row.get("EliteShield_frame", 0)}, {row.get("EliteShield_count", 0)}, '
             f'{row.get("PopoSlash_frame", 0)}, {row.get("PopoSlash_count", 0)}, '
@@ -1043,7 +1309,7 @@ const NtCharacterAtlasSprite *nt_character_sprite_find(uint8_t race_id);
             f'{row["mimic_origin"][0]}, {row["mimic_origin"][1]}, '
             f'{row["wep_mimic_origin"][0]}, {row["wep_mimic_origin"][1]}, '
             f'{row["super_mimic_origin"][0]}, {row["super_mimic_origin"][1]}, '
-            f'{{{mimic_literals}}}, {row["enemy_sprite_offset"]}, {row["enemy_sprite_count"]}}},')
+            f'{{{mimic_literals}}}, {row["enemy_sprite_offset"]}, {row["enemy_sprite_count"]}, {row["prop_sprite_offset"]}, {row["prop_sprite_count"]}}},')
     source_lines.extend((
         "};",
         "const size_t nt_area_atlas_count = sizeof(nt_area_atlases) / sizeof(nt_area_atlases[0]);",
@@ -1062,6 +1328,17 @@ const NtCharacterAtlasSprite *nt_character_sprite_find(uint8_t race_id);
         "    for (i = 0; i < atlas->enemy_sprite_count; ++i) {",
         "        const NtEnemyAtlasSprite *e = &nt_world_enemy_sprites[atlas->enemy_sprite_offset + i];",
         "        if (e->name && strcmp(e->name, name) == 0) return e;",
+        "    }",
+        "    return 0;",
+        "}",
+        "const NtPropAtlasSprite *nt_area_prop_sprite_find(int area_id, const char *name)",
+        "{",
+        "    const NtAreaAtlas *atlas = nt_area_atlas_find(area_id);",
+        "    size_t i;",
+        "    if (!atlas || !name) return 0;",
+        "    for (i = 0; i < atlas->prop_sprite_count; ++i) {",
+        "        const NtPropAtlasSprite *p = &nt_world_prop_sprites[atlas->prop_sprite_offset + i];",
+        "        if (p->name && strcmp(p->name, name) == 0) return p;",
         "    }",
         "    return 0;",
         "}",

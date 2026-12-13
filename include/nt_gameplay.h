@@ -78,7 +78,10 @@ typedef enum NtGameDrawKind {
     NT_GAME_DRAW_ENEMY_FLAK = 51,
     NT_GAME_DRAW_BIG_GUARDIAN_BULLET = 52,
     NT_GAME_DRAW_INSPECTOR_CONTROL = 53,
-    NT_GAME_DRAW_TRAP_FIRE = 54
+    NT_GAME_DRAW_TRAP_FIRE = 54,
+    NT_GAME_DRAW_POPO_ROCKET = 55,
+    NT_GAME_DRAW_GOLD_ROCKET = 56,
+    NT_GAME_DRAW_RED_CAR_THROW = 57
 } NtGameDrawKind;
 
 typedef enum NtGameDrawState { NT_GAME_STATE_IDLE, NT_GAME_STATE_WALK,
@@ -162,6 +165,7 @@ typedef struct NtGameEnemy {
     uint8_t animation_state, flight_phase, roll_ticks;
     uint8_t give_kill;
     uint8_t is_prop;
+    uint8_t variant;
 } NtGameEnemy;
 
 typedef struct NtGameCorpse {
@@ -175,6 +179,10 @@ typedef struct NtGamePendingMaggotBurst { float x, y; uint32_t seed; uint8_t tic
 typedef struct NtGamePendingProjectile { float x, y, angle, speed, damage; uint8_t kind; } NtGamePendingProjectile;
 #define NT_GAME_PERSISTENT_WEP_CAPACITY 8u
 typedef struct NtPersistentWep { uint16_t weapon_id; uint8_t has_ammo, cursed; } NtPersistentWep;
+
+typedef void (*NtGameWallDestroyFn)(void *user, float x, float y, float radius);
+typedef bool (*NtGameSubCheckFn)(void *user, int sx, int sy);
+typedef float (*NtGameFrictionFn)(void *user, float x, float y);
 
 typedef struct NtGame {
     NtEntityWorld entities;
@@ -214,7 +222,7 @@ typedef struct NtGame {
     uint32_t enemy_spawn_failures;
     uint16_t enemy_stress_spawn_count;
     uint8_t current_subarea;
-    uint16_t nochest, same_weapons_for, level_hard;
+    uint16_t nochest, noradch, same_weapons_for, level_hard;
     uint16_t last_weapon_sig_a, last_weapon_sig_b;
     float portal_x, portal_y;
     float portal_candidate_x, portal_candidate_y;
@@ -257,6 +265,11 @@ typedef struct NtGame {
     uint32_t pickups_collected, pickups_cleared_on_level;
     uint32_t projectiles_destroyed_wall, projectiles_destroyed_outside;
     uint32_t projectiles_destroyed_lifetime, projectiles_cleared_on_level;
+    NtGameWallDestroyFn world_on_wall_destroy;
+    NtGameSubCheckFn world_is_walkable;
+    NtGameSubCheckFn world_is_wall;
+    NtGameFrictionFn world_floor_friction;
+    void *world_cb_user;
 } NtGame;
 
 typedef void (*NtGameDrawFn)(void *user, NtGameDrawKind kind,
@@ -264,13 +277,37 @@ typedef void (*NtGameDrawFn)(void *user, NtGameDrawKind kind,
     float image_index);
 
 void nt_game_init(NtGame *game, uint32_t seed);
+void nt_game_set_world_callbacks(NtGame *game,
+    NtGameWallDestroyFn on_wall_destroy,
+    NtGameSubCheckFn is_walkable, NtGameSubCheckFn is_wall, void *user);
+void nt_game_set_floor_friction_cb(NtGame *game, NtGameFrictionFn cb);
+void nt_game_destroy_projectile(NtGame *game, size_t index);
+void nt_game_spawn_explosion(NtGame *game, float x, float y,
+    float radius, float damage, uint8_t kind);
+void nt_game_spawn_trap_fire(NtGame *game, float x, float y, float angle_degrees);
+bool nt_game_debug_props_room_start(NtGame *game, uint32_t seed);
+bool nt_game_try_snowbot_pickup_car(NtGame *game, float car_x, float car_y, float radius, bool is_red_car);
 void nt_game_set_character(NtGame *game, uint8_t race_id);
 void nt_game_reseed(NtGame *game, uint32_t seed);
 void nt_game_set_level(NtGame *game, const uint8_t *tiles,
     uint16_t width, uint16_t height, uint16_t start_x, uint16_t start_y);
 void nt_game_on_level_advance(NtGame *game, uint16_t next_area_id, uint16_t next_subarea);
+typedef struct NtDebugCellStatus {
+    const char *enemy_name;
+    const char *state_name;
+    uint16_t alarm1_ticks;
+    uint16_t alarm2_ticks;
+    uint16_t hostile_projectiles;
+    int16_t hp;
+    int16_t max_hp;
+    uint8_t active;
+} NtDebugCellStatus;
+
 bool nt_game_debug_cell_start(NtGame *game, const char *enemy_name,
     uint32_t seed);
+bool nt_game_debug_cell_status(const NtGame *game, NtDebugCellStatus *out);
+size_t nt_game_format_debug_indicator(const NtGame *game, bool english,
+    char *out, size_t out_size);
 void nt_game_clear_transients(NtGame *game);
 size_t nt_game_spawn_test_weapons(NtGame *game, const uint8_t *candidate_flags,
     size_t candidate_count, uint16_t start_x, uint16_t start_y);

@@ -750,9 +750,35 @@ bool nt_levelgen_generate(const NtLevelGenConfig *config,
     }
     if (active_makers(&ctx)) return false;
 
-    if (config->area_id == 7 && config->subarea == max_subarea &&
-        ctx.floor_count < area->generation_goal) {
+    if (config->area_id == 7 && config->subarea == max_subarea) {
         /* GML fixed throne arena is intentionally below its nominal goal. */
+        result->struct_x0 = (uint16_t)origin_x;
+        result->struct_y0 = (uint16_t)origin_y;
+    }
+    if (config->area_id == 100) {
+        /* GenCont/Alarm_2.gml:7-10 + CrownPickup/Create_0.gml:1-30:
+           Find furthest Floor from start and carve the 5x5 Crown Pedestal sanctuary room! */
+        int best_x = origin_x, best_y = origin_y;
+        int best_d2 = -1;
+        int x, y;
+        for (y = 3; y + 3 < (int)config->height; ++y) {
+            for (x = 3; x + 3 < (int)config->width; ++x) {
+                int dx, dy, d2;
+                if (tiles[(size_t)y * config->width + (size_t)x] != NT_TILE_FLOOR) continue;
+                dx = x - origin_x;
+                dy = y - origin_y;
+                d2 = dx * dx + dy * dy;
+                if (d2 > best_d2) { best_d2 = d2; best_x = x; best_y = y; }
+            }
+        }
+        /* Carve 5x5 sanctuary around (best_x, best_y) matching CrownPickup/Create_0.gml:3-30 */
+        for (y = -2; y <= 2; ++y) {
+            for (x = -2; x <= 2; ++x) {
+                (void)add_floor(&ctx, best_x + x, best_y + y);
+            }
+        }
+        result->struct_x0 = (uint16_t)best_x;
+        result->struct_y0 = (uint16_t)best_y;
     }
     if (config->area_id == 107) {
         /* objects/GenCont/Alarm_2.gml:28-105: append 11x7 lower hall (with symmetric
@@ -771,11 +797,15 @@ bool nt_levelgen_generate(const NtLevelGenConfig *config,
             for (x = -5; x <= 5; ++x)
                 for (y = 1; y <= 7; ++y)
                     (void)add_floor(&ctx, lowx + x, lowy + y);
+            result->struct_x0 = (uint16_t)lowx;
+            result->struct_y0 = (uint16_t)lowy;
         }
         if (highy < (int)config->height) {
             for (x = -5; x < 5; ++x)
                 for (y = 0; y < 7; ++y)
                     (void)add_floor(&ctx, highx + x, highy + 1 - y);
+            result->struct_x1 = (uint16_t)highx;
+            result->struct_y1 = (uint16_t)highy;
         }
         if (!ctx.floor_count) return false;
         result->floor_count = ctx.floor_count;

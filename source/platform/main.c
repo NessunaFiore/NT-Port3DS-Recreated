@@ -10,6 +10,8 @@
 #include "nt_area_atlases.h"
 #include "nt_area_params.h"
 #include "nt_levelgen.h"
+#include "nt_world_tiles.h"
+#include "nt_world_props.h"
 #include "nt_gameplay.h"
 #include "nt_character_data.h"
 #include "nt_input.h"
@@ -23,6 +25,12 @@ static const float NT_WORLD_SCALE = 1.0f; /* 1 GameMaker room pixel -> 1 screen 
 
 static uint8_t g_tiles[MAP_CELLS];
 static uint8_t g_candidate_flags[MAP_CELLS];
+static uint8_t g_floor_meta[MAP_CELLS];
+static uint8_t g_sub_kind[MAP_CELLS * 4];
+static uint8_t g_sub_meta[MAP_CELLS * 4];
+static NtWorldTiles g_world_tiles;
+static bool g_world_tiles_ready;
+static NtWorldProps g_world_props;
 static NtLevelGenMaker g_makers[MAKER_CAPACITY];
 static NtLevelGenResult g_level;
 static NtGame g_game;
@@ -34,6 +42,10 @@ static size_t g_area_id_count;
 static uint32_t g_seed = 1; /* GML scrRngStatesInit.gml:17 initial seed. */
 static uint32_t g_level_seed;
 static C2D_SpriteSheet g_sheet;
+static C2D_SpriteSheet g_world_sheet;
+static C2D_SpriteSheet g_fallback_sheets[2];
+static int g_fallback_area_ids[2] = {-1, -1};
+static unsigned g_fallback_next_slot;
 static C2D_SpriteSheet g_char_sheet;
 static C2D_SpriteSheet g_charselect_sheet;
 static bool g_char_select_mode;
@@ -46,7 +58,7 @@ static float g_enemy_anim_accum;
 static bool g_gallery_mode;
 static bool g_gallery_area_saved;
 static int g_gallery_saved_area_index;
-static unsigned g_gallery_enemy, g_gallery_state, g_gallery_section, g_gallery_char;
+static unsigned g_gallery_enemy, g_gallery_state, g_gallery_section, g_gallery_char, g_gallery_prop;
 static bool g_floor_ready, g_wall_ready, g_wall_top_ready, g_player_ready;
 static bool g_bullet1_ready, g_bullet2_ready, g_generation_ok;
 static unsigned g_loading_frames;
@@ -55,12 +67,15 @@ static C2D_TextBuf g_text_buffer;
 static unsigned g_cpu_samples[120], g_gpu_samples[120], g_metric_next, g_metric_count;
 static unsigned g_cpu_avg_us, g_cpu_max_us, g_gpu_avg_us, g_gpu_max_us;
 static unsigned g_citro_cpu_us, g_cmd_buffer_percent;
+static unsigned g_sprites_drawn_frame;
 static unsigned g_projectile_outside_live;
 static bool g_mode_60fps;
 static bool g_fps_valid;
 static bool g_language_confirmed;
 static bool g_start_mode_confirmed;
 static bool g_debug_map_mode;
+static bool g_debug_props_mode;
+static unsigned g_debug_props_area_cursor;
 static bool g_debug_run_mode;
 static bool g_paused;
 static bool g_cstick_crosshair_active;
@@ -221,15 +236,32 @@ static void enumerate_areas(void)
     }
 }
 
+static bool world_cb_is_walkable(void *user, int sx, int sy);
+static bool world_cb_is_wall(void *user, int sx, int sy);
+
 static bool begin_debug_enemy_cell(void)
 {
     size_t i;
     bool atlas_change;
     const int area_before = current_area_id();
+    const unsigned total = (unsigned)nt_area1_enemy_count + 3u; /* + SnowBandit + SnowBotRedCar + Trap */
+    const char *enemy_name = NULL;
     int target_area = 1;
     if (!nt_area1_enemy_count) return false;
-    g_debug_enemy_cursor %= (unsigned)nt_area1_enemy_count;
-    target_area = nt_area1_enemy_data[g_debug_enemy_cursor].primary_area_id;
+    g_debug_enemy_cursor %= total;
+    if (g_debug_enemy_cursor == (unsigned)nt_area1_enemy_count) {
+        target_area = 5;
+        enemy_name = "SnowBandit";
+    } else if (g_debug_enemy_cursor == (unsigned)nt_area1_enemy_count + 1u) {
+        target_area = 3;
+        enemy_name = "SnowBotRedCar";
+    } else if (g_debug_enemy_cursor == (unsigned)nt_area1_enemy_count + 2u) {
+        target_area = 3;
+        enemy_name = "Trap";
+    } else {
+        target_area = nt_area1_enemy_data[g_debug_enemy_cursor].primary_area_id;
+        enemy_name = nt_area1_enemy_data[g_debug_enemy_cursor].name;
+    }
     for (i = 0; i < g_area_id_count; ++i) {
         if (g_area_ids[i] == target_area) { g_area_index = (int)i; break; }
     }
@@ -247,17 +279,136 @@ static bool begin_debug_enemy_cell(void)
         load_area_atlas();
     }
     g_generation_ok = false;
-    return nt_game_debug_cell_start(&g_game,
-        nt_area1_enemy_data[g_debug_enemy_cursor].name, g_seed);
+    {
+        bool ok = nt_game_debug_cell_start(&g_game, enemy_name, g_seed);
+        if (ok && g_game.tiles && g_game.map_width && g_game.map_height) {
+            g_world_tiles_ready = nt_world_tiles_build(&g_world_tiles,
+                g_game.tiles, g_game.map_width, g_game.map_height,
+                (int16_t)current_area_id(), 1u, g_seed,
+                g_floor_meta, sizeof(g_floor_meta),
+                g_sub_kind, sizeof(g_sub_kind),
+                g_sub_meta, sizeof(g_sub_meta));
+        } else {
+            g_world_tiles_ready = false;
+        }
+        nt_world_props_init(&g_world_props);
+        if (ok && strcmp(enemy_name, "Trap") == 0 && g_world_tiles_ready) {
+            /* Place a central 16x16 Wall at (sx=12, sy=12) with Trap on top to test H/V jets & grenade bounce */
+            const int sx = 12, sy = 12;
+            const size_t sidx = (size_t)sy * (size_t)g_world_tiles.sub_width + (size_t)sx;
+            NtWorldProp *tp = NULL;
+            NtHandle h = nt_pool_alloc(&g_world_props.prop_pool, (void **)&tp);
+            g_world_tiles.sub_kind[sidx] = NT_SUB_WALL;
+            g_world_tiles.sub_meta[sidx] = NT_SUB_META_BOT_VIS_BIT;
+            if (h.index != UINT16_MAX && tp) {
+                memset(tp, 0, sizeof(*tp));
+                tp->def = nt_prop_def_find("Trap");
+                tp->x = (float)(sx * 16);
+                tp->y = (float)(sy * 16);
+                tp->xscale = 1;
+                tp->trap_side = 1u;
+                tp->trap_alarm = 20u;
+                tp->trap_fire = 0u;
+            }
+            nt_game_set_world_callbacks(&g_game, NULL, world_cb_is_walkable, world_cb_is_wall, NULL);
+        } else {
+            nt_game_set_world_callbacks(&g_game, NULL, NULL, NULL, NULL);
+        }
+        return ok;
+    }
 }
 
 static void step_debug_enemy(int direction)
 {
+    const unsigned total = (unsigned)nt_area1_enemy_count + 3u;
     if (!nt_area1_enemy_count) return;
     g_debug_enemy_cursor = (g_debug_enemy_cursor +
-        (unsigned)nt_area1_enemy_count + (direction < 0 ? (unsigned)nt_area1_enemy_count - 1u : 1u)) %
-        (unsigned)nt_area1_enemy_count;
+        total + (direction < 0 ? total - 1u : 1u)) % total;
     (void)begin_debug_enemy_cell();
+}
+
+static const int16_t k_debug_prop_areas[] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 100, 101, 102, 103, 105, 106, 107
+};
+
+static bool begin_debug_props_room(void)
+{
+    const size_t area_count = sizeof(k_debug_prop_areas) / sizeof(k_debug_prop_areas[0]);
+    const int area_before = current_area_id();
+    int16_t target_area;
+    size_t i;
+    bool atlas_change, ok;
+    g_debug_props_area_cursor %= (unsigned)area_count;
+    target_area = k_debug_prop_areas[g_debug_props_area_cursor];
+    for (i = 0; i < g_area_id_count; ++i) {
+        if (g_area_ids[i] == target_area) { g_area_index = (int)i; break; }
+    }
+    if (i == g_area_id_count) return false;
+    atlas_change = area_before != current_area_id();
+    g_subarea = 1;
+    g_transition_pending = false;
+    g_loading_frames = 0;
+    if (atlas_change || !g_sheet) {
+        unload_area_atlas();
+        load_area_atlas();
+    }
+    g_generation_ok = false;
+    ok = nt_game_debug_props_room_start(&g_game, g_seed);
+    if (ok && g_game.tiles && g_game.map_width && g_game.map_height) {
+        g_world_tiles_ready = nt_world_tiles_build(&g_world_tiles,
+            g_game.tiles, g_game.map_width, g_game.map_height,
+            target_area, 1u, g_seed,
+            g_floor_meta, sizeof(g_floor_meta),
+            g_sub_kind, sizeof(g_sub_kind),
+            g_sub_meta, sizeof(g_sub_meta));
+        (void)nt_world_props_populate_debug_area(&g_world_props,
+            target_area, 96.0f, 128.0f, 352.0f);
+    } else {
+        g_world_tiles_ready = false;
+        nt_world_props_init(&g_world_props);
+    }
+    nt_game_set_world_callbacks(&g_game, NULL, NULL, NULL, NULL);
+    return ok;
+}
+
+static void step_debug_props_area(int direction)
+{
+    const unsigned area_count = (unsigned)(sizeof(k_debug_prop_areas) / sizeof(k_debug_prop_areas[0]));
+    g_debug_props_area_cursor = (g_debug_props_area_cursor + area_count +
+        (direction < 0 ? area_count - 1u : 1u)) % area_count;
+    (void)begin_debug_props_room();
+}
+
+static void on_world_wall_destroy(void *user, float x, float y, float radius)
+{
+    (void)user;
+    if (!g_world_tiles_ready || g_debug_map_mode) return;
+    if (nt_world_tiles_destroy_radius(&g_world_tiles, g_tiles, x, y, radius,
+        g_level_seed ^ (uint32_t)x ^ ((uint32_t)y << 16)) > 0u) {
+        nt_world_props_on_terrain_destroyed(&g_world_props, x, y, radius,
+            g_level_seed ^ (uint32_t)x);
+    }
+}
+
+static bool world_cb_is_walkable(void *user, int sx, int sy)
+{
+    (void)user;
+    if (!g_world_tiles_ready) return false;
+    return nt_world_sub_is_walkable(&g_world_tiles, sx, sy);
+}
+
+static bool world_cb_is_wall(void *user, int sx, int sy)
+{
+    (void)user;
+    if (!g_world_tiles_ready) return false;
+    return nt_world_sub_is_wall(&g_world_tiles, sx, sy);
+}
+
+static float world_cb_floor_friction(void *user, float x, float y)
+{
+    (void)user;
+    if (!g_world_tiles_ready) return 0.45f;
+    return nt_world_tiles_floor_friction(&g_world_tiles, x, y);
 }
 
 static void regenerate_level(void)
@@ -286,11 +437,35 @@ static void regenerate_level(void)
     if (!g_generation_ok) {
         memset(g_tiles, 0, sizeof(g_tiles));
         memset(g_candidate_flags, 0, sizeof(g_candidate_flags));
+        g_world_tiles_ready = false;
         return;
+    }
+    g_world_tiles_ready = nt_world_tiles_build(&g_world_tiles,
+        g_tiles, MAP_W, MAP_H,
+        (int16_t)current_area_id(), (uint8_t)g_subarea, g_level_seed,
+        g_floor_meta, sizeof(g_floor_meta),
+        g_sub_kind, sizeof(g_sub_kind),
+        g_sub_meta, sizeof(g_sub_meta));
+    {
+        const NtAreaParams *ap = current_area_params();
+        const uint8_t max_sub = (uint8_t)(ap ? ap->max_subarea : 1u);
+        const float start_px = (float)g_level.start_x * 32.0f + 16.0f;
+        const float start_py = (float)g_level.start_y * 32.0f + 16.0f;
+        nt_world_props_populate(&g_world_props, &g_world_tiles,
+            g_tiles, MAP_W, MAP_H, start_px, start_py,
+            (int16_t)current_area_id(), (uint8_t)g_subarea, max_sub, g_level_seed);
+        nt_world_props_populate_fixed_structures(&g_world_props,
+            (int16_t)current_area_id(), (uint8_t)g_subarea, max_sub,
+            start_px, start_py,
+            g_level.struct_x0, g_level.struct_y0,
+            g_level.struct_x1, g_level.struct_y1, g_level_seed);
     }
     if (g_game_ready) {
         nt_game_set_level(&g_game, g_tiles, MAP_W, MAP_H,
             g_level.start_x, g_level.start_y);
+        nt_game_set_world_callbacks(&g_game, on_world_wall_destroy,
+            world_cb_is_walkable, world_cb_is_wall, NULL);
+        nt_game_set_floor_friction_cb(&g_game, world_cb_floor_friction);
         nt_game_reseed(&g_game, g_level_seed);
         {
             const NtAreaParams *area_params = current_area_params();
@@ -298,6 +473,34 @@ static void regenerate_level(void)
             (void)nt_game_spawn_level_chests(&g_game, g_candidate_flags, MAP_CELLS,
                 (uint16_t)current_area_id(), (uint16_t)g_subarea,
                 max_sub, (uint16_t)g_loops, g_level_seed ^ 0xC4E57u);
+            /* Never overlap any chest with a world prop! */
+            {
+                size_t ci;
+                for (ci = 0; ci < NT_GAME_PICKUP_CAPACITY; ++ci) {
+                    if (g_game.pickup_used[ci] && g_game.pickup_storage[ci].active) {
+                        nt_world_props_clear_near(&g_world_props,
+                            g_game.pickup_storage[ci].x, g_game.pickup_storage[ci].y, 28.0f);
+                    }
+                }
+            }
+            /* Place 16x16 Wall under every Scrapyards Trap (scrPopProps.gml:21,27). */
+            if (g_world_tiles_ready && current_area_id() == 3) {
+                size_t ti;
+                for (ti = 0; ti < NT_WORLD_PROP_CAPACITY; ++ti) {
+                    const NtWorldProp *tp = &g_world_props.prop_storage[ti];
+                    int sx, sy;
+                    size_t sidx;
+                    if (!g_world_props.prop_used[ti] || !tp->def || tp->dead) continue;
+                    if (strcmp(tp->def->name, "Trap") != 0) continue;
+                    sx = (int)floorf(tp->x / 16.0f);
+                    sy = (int)floorf(tp->y / 16.0f);
+                    if (sx <= 0 || sy <= 0 || sx + 1 >= (int)g_world_tiles.sub_width ||
+                        sy + 1 >= (int)g_world_tiles.sub_height) continue;
+                    sidx = (size_t)sy * (size_t)g_world_tiles.sub_width + (size_t)sx;
+                    g_world_tiles.sub_kind[sidx] = NT_SUB_WALL;
+                    g_world_tiles.sub_meta[sidx] = NT_SUB_META_BOT_VIS_BIT;
+                }
+            }
             (void)nt_game_spawn_area_population(&g_game, g_candidate_flags,
                 MAP_CELLS, MAP_W, (int16_t)current_area_id(),
                 (uint16_t)g_subarea, max_sub, (uint16_t)g_loops, g_level_seed);
@@ -307,6 +510,14 @@ static void regenerate_level(void)
 
 static void unload_area_atlas(void)
 {
+    unsigned fi;
+    for (fi = 0u; fi < 2u; ++fi) {
+        if (g_fallback_sheets[fi]) C2D_SpriteSheetFree(g_fallback_sheets[fi]);
+        g_fallback_sheets[fi] = NULL;
+        g_fallback_area_ids[fi] = -1;
+    }
+    if (g_world_sheet) C2D_SpriteSheetFree(g_world_sheet);
+    g_world_sheet = NULL;
     if (g_sheet) C2D_SpriteSheetFree(g_sheet);
     g_sheet = NULL;
     g_floor_ready = false;
@@ -315,19 +526,57 @@ static void unload_area_atlas(void)
     g_bullet1_ready = g_bullet2_ready = false;
 }
 
+static C2D_SpriteSheet get_fallback_enemy_sheet(int area_id)
+{
+    unsigned fi, slot;
+    const NtAreaAtlas *atlas;
+    if (area_id == current_area_id()) return g_sheet;
+    for (fi = 0u; fi < 2u; ++fi) {
+        if (g_fallback_area_ids[fi] == area_id && g_fallback_sheets[fi])
+            return g_fallback_sheets[fi];
+    }
+    atlas = nt_area_atlas_find(area_id);
+    if (!atlas || !atlas->romfs_path) return NULL;
+    slot = g_fallback_next_slot & 1u;
+    g_fallback_next_slot = (g_fallback_next_slot + 1u) & 1u;
+    if (g_fallback_sheets[slot]) {
+        C2D_SpriteSheetFree(g_fallback_sheets[slot]);
+        g_fallback_sheets[slot] = NULL;
+    }
+    g_fallback_sheets[slot] = C2D_SpriteSheetLoad(atlas->romfs_path);
+    g_fallback_area_ids[slot] = g_fallback_sheets[slot] ? area_id : -1;
+    if (g_fallback_sheets[slot]) {
+        C2D_Image img = C2D_SpriteSheetGetImage(g_fallback_sheets[slot], 0);
+        if (img.tex) C3D_TexSetFilter(img.tex, GPU_NEAREST, GPU_NEAREST);
+    }
+    return g_fallback_sheets[slot];
+}
+
+static C2D_SpriteSheet active_world_sheet(void)
+{
+    return g_world_sheet ? g_world_sheet : g_sheet;
+}
+
 static void load_area_atlas(void)
 {
     const NtAreaAtlas *atlas = current_atlas();
+    C2D_SpriteSheet wsheet;
     if (!atlas) return;
     g_sheet = C2D_SpriteSheetLoad(atlas->romfs_path);
     if (!g_sheet) return;
-    C2D_SpriteFromSheet(&g_floor_sprite, g_sheet, atlas->floor_frame);
+    if (atlas->world_romfs_path) {
+        g_world_sheet = C2D_SpriteSheetLoad(atlas->world_romfs_path);
+    }
+    wsheet = active_world_sheet();
+    C2D_SpriteFromSheet(&g_floor_sprite, wsheet, atlas->floor_frame);
     /* Nearest-neighbor filtering eliminates linear atlas texel bleed (black tile seams). */
     if (g_floor_sprite.image.tex)
         C3D_TexSetFilter(g_floor_sprite.image.tex, GPU_NEAREST, GPU_NEAREST);
-    C2D_SpriteFromSheet(&g_wall_sprite, g_sheet, atlas->wall_frame);
-    C2D_SpriteFromSheet(&g_wall_top_sprite, g_sheet, atlas->wall_top_frame);
+    C2D_SpriteFromSheet(&g_wall_sprite, wsheet, atlas->wall_frame);
+    C2D_SpriteFromSheet(&g_wall_top_sprite, wsheet, atlas->wall_top_frame);
     C2D_SpriteFromSheet(&g_player_sprite, g_sheet, atlas->player_frame);
+    if (g_player_sprite.image.tex)
+        C3D_TexSetFilter(g_player_sprite.image.tex, GPU_NEAREST, GPU_NEAREST);
     C2D_SpriteFromSheet(&g_bullet1_sprite, g_sheet, atlas->bullet1_frame);
     C2D_SpriteFromSheet(&g_bullet2_sprite, g_sheet, atlas->bullet2_frame);
     g_floor_ready = g_floor_sprite.image.subtex != NULL;
@@ -338,14 +587,32 @@ static void load_area_atlas(void)
     g_bullet2_ready = g_bullet2_sprite.image.subtex != NULL;
 }
 
+static unsigned gallery_enemy_total(void)
+{
+    return (unsigned)nt_area1_enemy_count + 2u; /* + SnowBandit (area 5) + SnowBotRedCar (area 3) */
+}
+
 static void sync_gallery_area_atlas(void)
 {
     size_t i;
     int target_area = 1;
     const int before = current_area_id();
-    if (!nt_area1_enemy_count || !g_area_id_count) return;
-    g_gallery_enemy %= (unsigned)nt_area1_enemy_count;
-    target_area = nt_area1_enemy_data[g_gallery_enemy].primary_area_id;
+    if (!g_area_id_count) return;
+    if (g_gallery_section == 2u) {
+        if (!nt_prop_def_count) return;
+        g_gallery_prop %= (unsigned)nt_prop_def_count;
+        target_area = nt_prop_defs[g_gallery_prop].primary_area_id;
+    } else {
+        const unsigned total = gallery_enemy_total();
+        if (!total) return;
+        g_gallery_enemy %= total;
+        if (g_gallery_enemy == (unsigned)nt_area1_enemy_count)
+            target_area = 5; /* SnowBandit (Bandit in area 5) */
+        else if (g_gallery_enemy == (unsigned)nt_area1_enemy_count + 1u)
+            target_area = 3; /* SnowBotRedCar (area 3) */
+        else
+            target_area = nt_area1_enemy_data[g_gallery_enemy].primary_area_id;
+    }
     for (i = 0; i < g_area_id_count; ++i)
         if (g_area_ids[i] == target_area) { g_area_index = (int)i; break; }
     if (!g_sheet || before != current_area_id()) {
@@ -510,6 +777,71 @@ static void draw_tile_sprite(const C2D_Sprite *template, bool ready,
     }
 }
 
+static void draw_sheet_frame_at(unsigned frame_idx, float x, float y,
+    float draw_w, float draw_h, u32 fallback)
+{
+    C2D_SpriteSheet wsheet = active_world_sheet();
+    if (wsheet && frame_idx < C2D_SpriteSheetCount(wsheet)) {
+        C2D_Sprite sprite;
+        C2D_SpriteFromSheet(&sprite, wsheet, frame_idx);
+        if (sprite.image.subtex && sprite.image.subtex->width && sprite.image.subtex->height) {
+            C2D_SpriteSetPos(&sprite, x, y);
+            C2D_SpriteSetScale(&sprite,
+                draw_w / (float)sprite.image.subtex->width,
+                draw_h / (float)sprite.image.subtex->height);
+            C2D_DrawSprite(&sprite);
+            ++g_sprites_drawn_frame;
+            return;
+        }
+    }
+    if (fallback) {
+        C2D_DrawRectSolid(x, y, 0.1f, draw_w, draw_h, fallback);
+    }
+}
+
+static void draw_sheet_frame_native(unsigned frame_idx, float x, float y)
+{
+    C2D_SpriteSheet wsheet = active_world_sheet();
+    if (wsheet && frame_idx < C2D_SpriteSheetCount(wsheet)) {
+        C2D_Sprite sprite;
+        C2D_SpriteFromSheet(&sprite, wsheet, frame_idx);
+        if (sprite.image.subtex && sprite.image.subtex->width && sprite.image.subtex->height) {
+            C2D_SpriteSetPos(&sprite, x, y);
+            C2D_SpriteSetScale(&sprite, NT_WORLD_SCALE, NT_WORLD_SCALE);
+            C2D_DrawSprite(&sprite);
+            ++g_sprites_drawn_frame;
+        }
+    }
+}
+
+static void draw_wall_outline_cropped(unsigned frame_idx, NtWallOutlineRect rc,
+    float x, float y)
+{
+    C2D_SpriteSheet wsheet = active_world_sheet();
+    C2D_Image img;
+    Tex3DS_SubTexture crop;
+    const Tex3DS_SubTexture *base;
+    float fx0, fx1, fy0, fy1;
+    if (!wsheet || frame_idx >= C2D_SpriteSheetCount(wsheet)) return;
+    img = C2D_SpriteSheetGetImage(wsheet, frame_idx);
+    base = img.subtex;
+    if (!img.tex || !base || !base->width || !base->height) return;
+    fx0 = (float)rc.l / (float)base->width;
+    fx1 = (float)(rc.l + rc.w) / (float)base->width;
+    fy0 = (float)rc.r / (float)base->height;
+    fy1 = (float)(rc.r + rc.h) / (float)base->height;
+    crop.width = rc.w;
+    crop.height = rc.h;
+    crop.left = base->left + (base->right - base->left) * fx0;
+    crop.right = base->left + (base->right - base->left) * fx1;
+    crop.top = base->top + (base->bottom - base->top) * fy0;
+    crop.bottom = base->top + (base->bottom - base->top) * fy1;
+    img.subtex = &crop;
+    /* Depth 0.0f matches C2D_DrawSprite so TopSmall & WallTop mask WallOut in strict GML painter's order! */
+    C2D_DrawImageAt(img, x, y, 0.0f, NULL, NT_WORLD_SCALE, NT_WORLD_SCALE);
+    ++g_sprites_drawn_frame;
+}
+
 static void draw_player_weapon(float sx, float sy, float angle,
     const NtAreaAtlas *atlas)
 {
@@ -560,12 +892,31 @@ static void draw_player_weapon(float sx, float sy, float angle,
 static bool draw_enemy_sprite(const char *name, NtGameDrawState state,
     float sx, float sy, float angle, float image_index)
 {
+    C2D_SpriteSheet sheet = g_sheet;
     const NtEnemyAtlasSprite *entry = nt_area_enemy_sprite_find(current_area_id(), name);
     unsigned frame = 0, count = 0;
     int origin_x = 0, origin_y = 0;
     C2D_Sprite sprite;
     if (!entry) entry = nt_area_mimic_sprite_find(current_area_id(), name);
-    if (!entry || !g_sheet) return false;
+    if (!entry && name) {
+        /* Universal cross-area enemy sprite fallback (e.g. Cocoon->Gator, SnowBotRedCar, Loop spawns):
+           load primary area's atlas into the 2-slot cache so NO enemy ever draws as a circle! */
+        if (strcmp(name, "SnowBotRedCar") == 0) {
+            entry = nt_area_enemy_sprite_find(3, name);
+            if (entry) sheet = get_fallback_enemy_sheet(3);
+        } else {
+            size_t ei;
+            for (ei = 0; ei < nt_area1_enemy_count; ++ei) {
+                if (strcmp(nt_area1_enemy_data[ei].name, name) == 0) {
+                    const int pa = nt_area1_enemy_data[ei].primary_area_id;
+                    entry = nt_area_enemy_sprite_find(pa, name);
+                    if (entry) sheet = get_fallback_enemy_sheet(pa);
+                    break;
+                }
+            }
+        }
+    }
+    if (!entry || !sheet) return false;
     switch (state) {
     case NT_GAME_STATE_WALK: frame = entry->walk_frame; count = entry->walk_count; origin_x = entry->walk_origin_x; origin_y = entry->walk_origin_y; break;
     case NT_GAME_STATE_HURT: frame = entry->hurt_frame; count = entry->hurt_count; origin_x = entry->hurt_origin_x; origin_y = entry->hurt_origin_y; break;
@@ -593,7 +944,7 @@ static bool draw_enemy_sprite(const char *name, NtGameDrawState state,
     } else {
         frame += (unsigned)image_index % count; /* objects/enemy/Create_0.gml:3 */
     }
-    C2D_SpriteFromSheet(&sprite, g_sheet, frame);
+    C2D_SpriteFromSheet(&sprite, sheet, frame);
     if (!sprite.image.subtex) return false;
     if (angle >= 500.0f) {
         /* Grunt / EliteGrunt combat roll rotation (encoded as 1000.0f + body_angle). */
@@ -618,6 +969,8 @@ static void render_animation_gallery(void)
 {
     static const char *enemy_states[] = {"idle", "walk", "hurt", "dead", "fire", "tell"};
     static const char *char_states[] = {"idle", "walk", "hurt", "dead"};
+    static const char *prop_states_es[] = {"normal", "golpeado", "destruido"};
+    static const char *prop_states_en[] = {"normal", "hurt", "destroyed"};
     C2D_Text text;
     char line[128];
     C2D_TargetClear(g_top, C2D_Color32(13, 20, 30, 255));
@@ -625,11 +978,63 @@ static void render_animation_gallery(void)
     C2D_TextBufClear(g_text_buffer);
     C2D_TextParse(&text, g_text_buffer,
         g_gallery_section == 0u ?
-            (g_language == NT_LANGUAGE_ES ? "GALERIA: ENEMIGOS  (L/R: Personajes)" : "GALLERY: ENEMIES  (L/R: Characters)") :
-            (g_language == NT_LANGUAGE_ES ? "GALERIA: PERSONAJES  (L/R: Enemigos)" : "GALLERY: CHARACTERS  (L/R: Enemies)"));
-    C2D_DrawText(&text, C2D_WithColor, 12, 12, 0.5f, 0.56f, 0.56f,
+            (g_language == NT_LANGUAGE_ES ? "GALERIA: ENEMIGOS (L/R: Seccion)" : "GALLERY: ENEMIES (L/R: Section)") :
+        g_gallery_section == 1u ?
+            (g_language == NT_LANGUAGE_ES ? "GALERIA: PERSONAJES (L/R: Seccion)" : "GALLERY: CHARACTERS (L/R: Section)") :
+            (g_language == NT_LANGUAGE_ES ? "GALERIA: PROPS (L/R: Seccion)" : "GALLERY: PROPS (L/R: Section)"));
+    C2D_DrawText(&text, C2D_WithColor, 12, 12, 0.5f, 0.54f, 0.54f,
         C2D_Color32(255, 245, 210, 255));
-    if (g_gallery_section == 1u) {
+    if (g_gallery_section == 2u && nt_prop_def_count) {
+        const NtPropDef *pd = &nt_prop_defs[g_gallery_prop % nt_prop_def_count];
+        const NtPropAtlasSprite *pspr = nt_area_prop_sprite_find(current_area_id(), pd->name);
+        C2D_SpriteSheet wsheet = active_world_sheet();
+        unsigned atlas_start = 0u, count = 0u, frame = 0u;
+        int origin_x = 0, origin_y = 0;
+        const unsigned st = g_gallery_state % 3u;
+        const char *st_label = (g_language == NT_LANGUAGE_ES) ? prop_states_es[st] : prop_states_en[st];
+        if (pspr) {
+            if (st == 1u) { atlas_start = pspr->hurt_frame; count = pspr->hurt_count; origin_x = pspr->hurt_origin_x; origin_y = pspr->hurt_origin_y; }
+            else if (st == 2u) { atlas_start = pspr->dead_frame; count = pspr->dead_count; origin_x = pspr->dead_origin_x; origin_y = pspr->dead_origin_y; }
+            else { atlas_start = pspr->idle_frame; count = pspr->idle_count; origin_x = pspr->idle_origin_x; origin_y = pspr->idle_origin_y; }
+        }
+        if (wsheet && count && atlas_start < C2D_SpriteSheetCount(wsheet)) {
+            C2D_Sprite sprite;
+            frame = (unsigned)g_enemy_anim_accum % count;
+            C2D_SpriteFromSheet(&sprite, wsheet, atlas_start + frame);
+            if (sprite.image.subtex) {
+                C2D_SpriteSetPos(&sprite, 200.0f - origin_x * 2.0f, 116.0f - origin_y * 2.0f);
+                C2D_SpriteSetScale(&sprite, 2.0f, 2.0f);
+                C2D_DrawSprite(&sprite);
+            }
+        }
+        snprintf(line, sizeof(line), "%u/%u %s (%s %u/%u)",
+            (unsigned)(g_gallery_prop % nt_prop_def_count) + 1u,
+            (unsigned)nt_prop_def_count, pd->name, st_label,
+            count ? frame + 1u : 0u, count);
+        C2D_TextBufClear(g_text_buffer);
+        C2D_TextParse(&text, g_text_buffer, line);
+        C2D_DrawText(&text, C2D_WithColor, 10, 178, 0.5f, 0.46f, 0.46f,
+            C2D_Color32(235, 242, 250, 255));
+        if (pd->destructible) {
+            snprintf(line, sizeof(line), "%s (HP %ld)",
+                g_language == NT_LANGUAGE_ES ? "Destructible" : "Destructible",
+                (long)pd->max_hp);
+        } else {
+            snprintf(line, sizeof(line), "%s",
+                g_language == NT_LANGUAGE_ES ? "No destructible" : "Indestructible");
+        }
+        C2D_TextBufClear(g_text_buffer);
+        C2D_TextParse(&text, g_text_buffer, line);
+        C2D_DrawText(&text, C2D_WithColor, 10, 198, 0.5f, 0.46f, 0.46f,
+            pd->destructible ? C2D_Color32(160, 235, 170, 255) : C2D_Color32(245, 185, 130, 255));
+        C2D_TextBufClear(g_text_buffer);
+        C2D_TextParse(&text, g_text_buffer,
+            g_language == NT_LANGUAGE_ES ?
+                "L/R seccion | Izq/Der prop | Arr/Abj estado" :
+                "L/R section | Left/Right prop | Up/Down state");
+        C2D_DrawText(&text, C2D_WithColor, 10, 218, 0.5f, 0.40f, 0.40f,
+            C2D_Color32(175, 205, 225, 255));
+    } else if (g_gallery_section == 1u) {
         const NtPlayableCharacter *ch = &nt_playable_characters[
             g_gallery_char % nt_playable_character_count];
         const NtCharacterAtlasSprite *cspr = nt_character_sprite_find(ch->race_id);
@@ -671,13 +1076,24 @@ static void render_animation_gallery(void)
             C2D_Color32(175, 205, 225, 255));
     } else {
         const NtEnemyAtlasSprite *entry = NULL;
+        const char *display_name = NULL;
         unsigned frame = 0, count = 0, atlas_start = 0;
         int origin_x = 0, origin_y = 0;
         const char *state_name = enemy_states[g_gallery_state % 6u];
         if (g_sheet && nt_area1_enemy_count) {
-            const NtEnemyData *ed = &nt_area1_enemy_data[g_gallery_enemy % nt_area1_enemy_count];
-            entry = nt_area_enemy_sprite_find(current_area_id(), ed->name);
-            if (!entry) entry = nt_area_mimic_sprite_find(current_area_id(), ed->name);
+            const unsigned idx = g_gallery_enemy % gallery_enemy_total();
+            if (idx == (unsigned)nt_area1_enemy_count) {
+                entry = nt_area_enemy_sprite_find(5, "Bandit");
+                display_name = "SnowBandit";
+            } else if (idx == (unsigned)nt_area1_enemy_count + 1u) {
+                entry = nt_area_enemy_sprite_find(3, "SnowBotRedCar");
+                display_name = "SnowBotRedCar";
+            } else {
+                const NtEnemyData *ed = &nt_area1_enemy_data[idx];
+                entry = nt_area_enemy_sprite_find(current_area_id(), ed->name);
+                if (!entry) entry = nt_area_mimic_sprite_find(current_area_id(), ed->name);
+                display_name = ed->name;
+            }
         }
         if (!entry) {
             C2D_TextBufClear(g_text_buffer);
@@ -705,7 +1121,7 @@ static void render_animation_gallery(void)
                 }
             }
             snprintf(line, sizeof(line), "%s  %s  frame %u/%u  atlas %u  speed 0.4/tick",
-                entry->name, state_name, count ? frame + 1u : 0u, count, atlas_start);
+                display_name ? display_name : entry->name, state_name, count ? frame + 1u : 0u, count, atlas_start);
             C2D_TextBufClear(g_text_buffer);
             C2D_TextParse(&text, g_text_buffer, line);
             C2D_DrawText(&text, C2D_WithColor, 10, 196, 0.5f, 0.48f, 0.48f,
@@ -955,11 +1371,14 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
     case NT_GAME_DRAW_POPO_SLUG:
     case NT_GAME_DRAW_POPO_PLASMA:
     case NT_GAME_DRAW_JOCK_ROCKET:
+    case NT_GAME_DRAW_GOLD_ROCKET:
+    case NT_GAME_DRAW_POPO_ROCKET:
     case NT_GAME_DRAW_FIREBALL:
     case NT_GAME_DRAW_GUARDIAN_BULLET:
     case NT_GAME_DRAW_EXPLO_GUARDIAN_BULLET:
     case NT_GAME_DRAW_ENEMY_LASER:
     case NT_GAME_DRAW_CAR_THROW:
+    case NT_GAME_DRAW_RED_CAR_THROW:
     case NT_GAME_DRAW_POPO_SLASH:
     case NT_GAME_DRAW_POPO_SHIELD:
     case NT_GAME_DRAW_ELITE_SHIELD:
@@ -982,11 +1401,22 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
                 case NT_GAME_DRAW_POPO_SLUG: frame = atlas->enemy_popo_slug_frame; count = atlas->enemy_popo_slug_count; break;
                 case NT_GAME_DRAW_POPO_PLASMA: frame = atlas->enemy_popo_plasma_frame; count = atlas->enemy_popo_plasma_count; break;
                 case NT_GAME_DRAW_JOCK_ROCKET: frame = atlas->enemy_jock_rocket_frame; count = atlas->enemy_jock_rocket_count; break;
+                case NT_GAME_DRAW_GOLD_ROCKET: frame = atlas->enemy_gold_rocket_frame; count = atlas->enemy_gold_rocket_count; break;
+                case NT_GAME_DRAW_POPO_ROCKET: frame = atlas->enemy_popo_rocket_frame; count = atlas->enemy_popo_rocket_count; break;
                 case NT_GAME_DRAW_FIREBALL: frame = atlas->enemy_fireball_frame; count = atlas->enemy_fireball_count; break;
                 case NT_GAME_DRAW_GUARDIAN_BULLET: frame = atlas->enemy_guardian_bullet_frame; count = atlas->enemy_guardian_bullet_count; break;
                 case NT_GAME_DRAW_EXPLO_GUARDIAN_BULLET: frame = atlas->enemy_explo_guardian_bullet_frame; count = atlas->enemy_explo_guardian_bullet_count; break;
                 case NT_GAME_DRAW_ENEMY_LASER: frame = atlas->enemy_laser_frame; count = atlas->enemy_laser_count; break;
                 case NT_GAME_DRAW_CAR_THROW: frame = atlas->enemy_car_throw_frame; count = atlas->enemy_car_throw_count; break;
+                case NT_GAME_DRAW_RED_CAR_THROW:
+                    if (atlas->enemy_red_car_throw_count) {
+                        frame = atlas->enemy_red_car_throw_frame;
+                        count = atlas->enemy_red_car_throw_count;
+                    } else {
+                        frame = atlas->enemy_car_throw_frame;
+                        count = atlas->enemy_car_throw_count;
+                    }
+                    break;
                 case NT_GAME_DRAW_POPO_SLASH: frame = atlas->enemy_popo_slash_frame; count = atlas->enemy_popo_slash_count; break;
                 case NT_GAME_DRAW_POPO_SHIELD: frame = atlas->enemy_popo_shield_frame; count = atlas->enemy_popo_shield_count; break;
                 case NT_GAME_DRAW_ELITE_SHIELD: frame = atlas->enemy_elite_shield_frame; count = atlas->enemy_elite_shield_count; break;
@@ -1002,7 +1432,8 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
                 /* PopoShield/Other_7.gml:9-10: shield appear plays ONCE and holds on last frame (never loops!).
                    2-frame bullets: frame 0 is spawn flash; frame 1 is the actual flying bullet! */
                 const unsigned anim = (kind == NT_GAME_DRAW_POPO_NADE) ? 0u :
-                    ((kind == NT_GAME_DRAW_POPO_SHIELD || kind == NT_GAME_DRAW_ELITE_SHIELD) ?
+                    ((kind == NT_GAME_DRAW_POPO_SHIELD || kind == NT_GAME_DRAW_ELITE_SHIELD ||
+                      kind == NT_GAME_DRAW_TRAP_FIRE) ?
                         ((unsigned)floorf(image_index) < count ? (unsigned)floorf(image_index) : count - 1u) :
                     (count == 2u ? (image_index >= 1.0f ? 1u : 0u) :
                         ((unsigned)floorf(image_index) % count)));
@@ -1588,6 +2019,7 @@ static void render_top(void)
 {
     int x, y;
     const NtEntity *player = nt_game_player(&g_game);
+    const NtAreaAtlas *atlas = current_atlas();
     float player_x = player ? player->x : 0.0f;
     float player_y = player ? player->y : 0.0f;
     float camera_x = player_x * NT_WORLD_SCALE - 200.0f;
@@ -1595,47 +2027,382 @@ static void render_top(void)
     float screen_tile = TILE_SIZE * NT_WORLD_SCALE;
     const int map_width = g_game.map_width;
     const int map_height = g_game.map_height;
-    float max_x = map_width * screen_tile - 400.0f;
-    float max_y = map_height * screen_tile - 240.0f;
-    C2D_TargetClear(g_top, C2D_Color32(8, 12, 20, 255));
+    uint8_t bg_r = 0u, bg_g = 0u, bg_b = 0u;
+    g_sprites_drawn_frame = 0u;
+    nt_world_area_bg_color((int16_t)current_area_id(), &bg_r, &bg_g, &bg_b);
+    C2D_TargetClear(g_top, C2D_Color32(bg_r, bg_g, bg_b, 255));
     C2D_SceneBegin(g_top);
     if (!g_game.tiles || !map_width || !map_height) return;
-    if (max_x < 0.0f) max_x = 0.0f;
-    if (max_y < 0.0f) max_y = 0.0f;
-    if (camera_x < 0) camera_x = 0;
-    if (camera_x > max_x) camera_x = max_x;
-    if (camera_y < 0) camera_y = 0;
-    if (camera_y > max_y) camera_y = max_y;
+    if (g_world_tiles_ready) {
+        nt_world_clamp_camera(&g_world_tiles, 400.0f, 240.0f, &camera_x, &camera_y);
+    } else {
+        float max_x = map_width * screen_tile - 400.0f;
+        float max_y = map_height * screen_tile - 240.0f;
+        if (max_x < 0.0f) max_x = 0.0f;
+        if (max_y < 0.0f) max_y = 0.0f;
+        if (camera_x < 0) camera_x = 0;
+        if (camera_x > max_x) camera_x = max_x;
+        if (camera_y < 0) camera_y = 0;
+        if (camera_y > max_y) camera_y = max_y;
+    }
     /* Snap camera to integer screen pixels to prevent vertical/horizontal sub-pixel seams. */
     camera_x = floorf(camera_x + 0.5f);
     camera_y = floorf(camera_y + 0.5f);
-    for (y = 0; y < map_height; ++y) for (x = 0; x < map_width; ++x) {
-        uint8_t tile = g_game.tiles[(size_t)y * (size_t)map_width + (size_t)x];
-        float sx, sy;
-        if (tile == NT_TILE_VOID) continue;
-        sx = floorf((float)x * screen_tile - camera_x);
-        sy = floorf((float)y * screen_tile - camera_y);
-        if (sx < -screen_tile || sy < -screen_tile || sx > 400 || sy > 240) continue;
-        if (tile == NT_TILE_FLOOR)
-            draw_tile_sprite(&g_floor_sprite, g_floor_ready, sx, sy,
-                C2D_Color32(104, 80, 52, 255));
-        else
-            draw_tile_sprite(&g_wall_sprite, g_wall_ready, sx, sy,
-                C2D_Color32(43, 49, 59, 255));
-    }
-    {
-        DrawContext context = { camera_x, camera_y };
-        nt_game_draw(&g_game, draw_game_entity, &context);
-    }
-    /* SubTopCont.Draw manually draws Wall tops after ordinary instance draws. */
-    if (g_wall_top_ready) {
+    if (g_world_tiles_ready && atlas && g_sheet) {
+        int fx0 = (int)floorf(camera_x / screen_tile) - 1;
+        int fy0 = (int)floorf(camera_y / screen_tile) - 1;
+        int fx1 = (int)floorf((camera_x + 400.0f) / screen_tile) + 1;
+        int fy1 = (int)floorf((camera_y + 240.0f) / screen_tile) + 1;
+        int sx0 = (int)floorf(camera_x / 16.0f) - 1;
+        int sy0 = (int)floorf(camera_y / 16.0f) - 1;
+        int sx1 = (int)floorf((camera_x + 400.0f) / 16.0f) + 2;
+        int sy1 = (int)floorf((camera_y + 240.0f) / 16.0f) + 2;
+        int sx, sy;
+        if (fx0 < 0) fx0 = 0;
+        if (fy0 < 0) fy0 = 0;
+        if (fx1 >= map_width) fx1 = map_width - 1;
+        if (fy1 >= map_height) fy1 = map_height - 1;
+        if (sx0 < 0) sx0 = 0;
+        if (sy0 < 0) sy0 = 0;
+        if (sx1 >= (int)g_world_tiles.sub_width) sx1 = (int)g_world_tiles.sub_width - 1;
+        if (sy1 >= (int)g_world_tiles.sub_height) sy1 = (int)g_world_tiles.sub_height - 1;
+
+        /* Layer 1a: 32x32 Floor (depth 9, styleb == 0) + SnowFloor under City styleb (Floor/Create_0.gml:34-39) */
+        for (y = fy0; y <= fy1; ++y) {
+            for (x = fx0; x <= fx1; ++x) {
+                size_t idx = (size_t)y * (size_t)map_width + (size_t)x;
+                uint8_t meta;
+                unsigned frame;
+                if (g_game.tiles[idx] != NT_TILE_FLOOR) continue;
+                meta = g_world_tiles.floor_meta[idx];
+                if (meta & NT_FLOOR_META_STYLEB_BIT) {
+                    if (atlas->snow_floor_count) {
+                        frame = atlas->snow_floor_frame +
+                            ((unsigned)(meta & NT_FLOOR_META_FRAME_MASK) % atlas->snow_floor_count);
+                        draw_sheet_frame_native(frame,
+                            floorf((float)x * screen_tile - (float)atlas->snow_floor_origin_x * NT_WORLD_SCALE - camera_x),
+                            floorf((float)y * screen_tile - 1.0f * NT_WORLD_SCALE - (float)atlas->snow_floor_origin_y * NT_WORLD_SCALE - camera_y));
+                    }
+                    continue;
+                }
+                frame = atlas->floor_count ?
+                    atlas->floor_frame + ((unsigned)(meta & NT_FLOOR_META_FRAME_MASK) % atlas->floor_count) :
+                    atlas->floor_frame;
+                draw_sheet_frame_at(frame,
+                    floorf((float)x * screen_tile - camera_x),
+                    floorf((float)y * screen_tile - camera_y),
+                    screen_tile, screen_tile, C2D_Color32(104, 80, 52, 255));
+            }
+        }
+        /* Layer 1b: Floor styleb (depth 8, native 1:1 size with origin offset: 36x36(2,2) / 64x64(16,16)) */
+        for (y = fy0; y <= fy1; ++y) {
+            for (x = fx0; x <= fx1; ++x) {
+                size_t idx = (size_t)y * (size_t)map_width + (size_t)x;
+                uint8_t meta;
+                unsigned frame;
+                if (g_game.tiles[idx] != NT_TILE_FLOOR) continue;
+                meta = g_world_tiles.floor_meta[idx];
+                if (!(meta & NT_FLOOR_META_STYLEB_BIT)) continue;
+                frame = atlas->floor_b_count ?
+                    atlas->floor_b_frame + ((unsigned)(meta & NT_FLOOR_META_FRAME_MASK) % atlas->floor_b_count) :
+                    atlas->floor_frame;
+                draw_sheet_frame_native(frame,
+                    floorf((float)x * screen_tile - (float)atlas->floor_b_origin_x * NT_WORLD_SCALE - camera_x),
+                    floorf((float)y * screen_tile - (float)atlas->floor_b_origin_y * NT_WORLD_SCALE - camera_y));
+            }
+        }
+        /* Layer 1c: FloorExplo 16x16 destroyed-wall tiles (FloorExplo/Create_0.gml:15) */
+        if (atlas->floor_explo_count) {
+            for (sy = sy0; sy <= sy1; ++sy) {
+                for (sx = sx0; sx <= sx1; ++sx) {
+                    size_t sidx = (size_t)sy * (size_t)g_world_tiles.sub_width + (size_t)sx;
+                    unsigned frame;
+                    if (g_world_tiles.sub_kind[sidx] != NT_SUB_FLOOR_EXPLO) continue;
+                    frame = atlas->floor_explo_frame +
+                        ((unsigned)(g_world_tiles.sub_meta[sidx] & NT_SUB_META_FRAME_MASK) % atlas->floor_explo_count);
+                    draw_sheet_frame_at(frame,
+                        floorf((float)(sx * 16) - camera_x),
+                        floorf((float)(sy * 16) - camera_y),
+                        16.0f * NT_WORLD_SCALE, 16.0f * NT_WORLD_SCALE, 0);
+                }
+            }
+        }
+        /* Layer 1d: Floor Detail decals (scrPopulate.gml:26-30) + Scorch decals (BackCont/Draw_0.gml:5-7) */
+        if (atlas->detail_count) {
+            uint16_t di;
+            for (di = 0; di < g_world_props.detail_count; ++di) {
+                const NtWorldDecal *d = &g_world_props.details[di];
+                float dx = floorf(d->x * NT_WORLD_SCALE - (float)atlas->detail_origin_x - camera_x);
+                float dy = floorf(d->y * NT_WORLD_SCALE - (float)atlas->detail_origin_y - camera_y);
+                if (dx < -32.0f || dy < -32.0f || dx > 416.0f || dy > 256.0f) continue;
+                draw_sheet_frame_native(atlas->detail_frame + (d->frame % atlas->detail_count), dx, dy);
+            }
+        }
+        if (atlas->scorch_count) {
+            size_t si;
+            for (si = 0; si < g_world_props.scorch_ring.count; ++si) {
+                const NtWorldDecal *sc = &g_world_props.scorch_storage[si];
+                float sx_p = floorf(sc->x * NT_WORLD_SCALE - (float)atlas->scorch_origin_x - camera_x);
+                float sy_p = floorf(sc->y * NT_WORLD_SCALE - (float)atlas->scorch_origin_y - camera_y);
+                if (sx_p < -48.0f || sy_p < -48.0f || sx_p > 448.0f || sy_p > 288.0f) continue;
+                draw_sheet_frame_native(atlas->scorch_frame, sx_p, sy_p);
+            }
+        }
+        /* Palace 7-3 Carpet & Crib VenuzCarpet (GenCont/Destroy_0.gml:146, Alarm_2.gml:53) */
+        if (g_world_props.has_carpet && atlas->carpet_count) {
+            float cx_p = floorf(g_world_props.carpet_x * NT_WORLD_SCALE - (float)atlas->carpet_origin_x - camera_x);
+            float cy_p = floorf(g_world_props.carpet_y * NT_WORLD_SCALE - (float)atlas->carpet_origin_y - camera_y);
+            draw_sheet_frame_native(atlas->carpet_frame, cx_p, cy_p);
+        }
+        /* Layer 2: 16x16 Wall front faces (sprWall<area>Bot, ONLY where bot_visible == 1) */
+        for (sy = sy0; sy <= sy1; ++sy) {
+            for (sx = sx0; sx <= sx1; ++sx) {
+                size_t sidx = (size_t)sy * (size_t)g_world_tiles.sub_width + (size_t)sx;
+                uint8_t meta;
+                unsigned frame;
+                if (g_world_tiles.sub_kind[sidx] != NT_SUB_WALL) continue;
+                meta = g_world_tiles.sub_meta[sidx];
+                if (!(meta & NT_SUB_META_BOT_VIS_BIT)) continue;
+                frame = atlas->wall_count ?
+                    atlas->wall_frame + ((unsigned)(meta & NT_SUB_META_FRAME_MASK) % atlas->wall_count) :
+                    atlas->wall_frame;
+                draw_sheet_frame_at(frame,
+                    floorf((float)(sx * 16) - camera_x),
+                    floorf((float)(sy * 16) - camera_y),
+                    16.0f * NT_WORLD_SCALE, 16.0f * NT_WORLD_SCALE,
+                    C2D_Color32(43, 49, 59, 255));
+            }
+        }
+        /* Layer 2b: World destructible & static props + NtRing ephemeral debris */
+        {
+            C2D_SpriteSheet wsheet = active_world_sheet();
+            size_t pi;
+            for (pi = 0; pi < NT_WORLD_PROP_CAPACITY; ++pi) {
+                const NtWorldProp *p;
+                const NtPropAtlasSprite *pspr;
+                unsigned base = 0u, count = 0u, frame = 0u;
+                int ox = 0, oy = 0;
+                float px, py;
+                if (!g_world_props.prop_used[pi]) continue;
+                p = &g_world_props.prop_storage[pi];
+                if (!p->def) continue;
+                if (strcmp(p->def->name, "Trap") == 0) continue; /* Drawn in Layer 4c2 on top of WallTop */
+                px = floorf(p->x * NT_WORLD_SCALE - camera_x);
+                py = floorf(p->y * NT_WORLD_SCALE - camera_y);
+                /* Never cull colossal props (VenuzTV 240x96, BigGeneratorInactive 96x96, VenuzCouch,
+                   or future Throne/Throne2-scale structures) so they never pop out when walking away. */
+                if (!(strcmp(p->def->name, "VenuzTV") == 0 ||
+                      strcmp(p->def->name, "BigGeneratorInactive") == 0 ||
+                      strcmp(p->def->name, "VenuzCouch") == 0 ||
+                      p->def->radius >= 14.0f)) {
+                    if (px < -64.0f || py < -64.0f || px > 464.0f || py > 304.0f) continue;
+                }
+                pspr = nt_area_prop_sprite_find(current_area_id(), p->def->name);
+                if (!pspr || !wsheet) continue;
+                if (p->dead) {
+                    base = pspr->dead_frame; count = pspr->dead_count;
+                    ox = pspr->dead_origin_x; oy = pspr->dead_origin_y;
+                    frame = count ? ((unsigned)p->anim_index < count ? (unsigned)p->anim_index : count - 1u) : 0u;
+                } else if (p->hurt_timer > 0u && pspr->hurt_count) {
+                    base = pspr->hurt_frame; count = pspr->hurt_count;
+                    ox = pspr->hurt_origin_x; oy = pspr->hurt_origin_y;
+                    frame = (unsigned)p->anim_index % count;
+                } else {
+                    base = pspr->idle_frame; count = pspr->idle_count;
+                    ox = pspr->idle_origin_x; oy = pspr->idle_origin_y;
+                    frame = count ? ((unsigned)p->anim_index % count) : 0u;
+                }
+                if (count && base + frame < C2D_SpriteSheetCount(wsheet)) {
+                    C2D_Sprite sp;
+                    C2D_SpriteFromSheet(&sp, wsheet, base + frame);
+                    if (sp.image.subtex && sp.image.subtex->width && sp.image.subtex->height) {
+                        C2D_SpriteSetCenter(&sp,
+                            (float)ox / (float)sp.image.subtex->width,
+                            (float)oy / (float)sp.image.subtex->height);
+                        C2D_SpriteSetPos(&sp, px, py);
+                        C2D_SpriteSetScale(&sp, (float)p->xscale * NT_WORLD_SCALE, NT_WORLD_SCALE);
+                        C2D_DrawSprite(&sp);
+                    }
+                }
+            }
+            for (pi = 0; pi < g_world_props.debris_ring.count; ++pi) {
+                const NtWorldDebris *d = &g_world_props.debris_storage[pi];
+                u32 col;
+                float dx, dy;
+                if (d->life == 0u) continue;
+                dx = floorf(d->x * NT_WORLD_SCALE - camera_x);
+                dy = floorf(d->y * NT_WORLD_SCALE - camera_y);
+                if (dx < -16.0f || dy < -16.0f || dx > 416.0f || dy > 256.0f) continue;
+                if (d->kind == 1u && atlas->soda_can_count) {
+                    draw_sheet_frame_native(atlas->soda_can_frame + ((unsigned)pi % atlas->soda_can_count),
+                        dx - (float)atlas->soda_can_origin_x, dy - (float)atlas->soda_can_origin_y);
+                    continue;
+                }
+                if (d->kind == 4u && atlas->debris_count) {
+                    draw_sheet_frame_native(atlas->debris_frame + ((unsigned)pi % atlas->debris_count),
+                        dx - 4.0f, dy - 4.0f);
+                    continue;
+                }
+                col = (d->kind == 1u) ? C2D_Color32(220, 65, 65, 255) :
+                      (d->kind == 2u) ? C2D_Color32(115, 225, 115, 255) :
+                      (d->kind == 3u) ? C2D_Color32(60, 175, 55, 255) :
+                                        C2D_Color32(195, 185, 165, 255);
+                C2D_DrawRectSolid(dx - 1.0f, dy - 1.0f, 0.0f, 3.0f, 3.0f, col);
+            }
+        }
+        /* Layer 3: Gameplay entities */
+        {
+            DrawContext context = { camera_x, camera_y };
+            nt_game_draw(&g_game, draw_game_entity, &context);
+        }
+        /* Layer 4 (SubTopCont/Draw_0.gml:15-40): WallOut -> TopSmall (+exterior fill) -> WallTop -> TopDecal -> Bones */
+        if (atlas->wall_out_count) {
+            for (sy = sy0; sy <= sy1; ++sy) {
+                for (sx = sx0; sx <= sx1; ++sx) {
+                    size_t sidx = (size_t)sy * (size_t)g_world_tiles.sub_width + (size_t)sx;
+                    uint8_t meta;
+                    unsigned out_idx;
+                    NtWallOutlineRect rc;
+                    if (g_world_tiles.sub_kind[sidx] != NT_SUB_WALL) continue;
+                    meta = g_world_tiles.sub_meta[sidx];
+                    out_idx = ((unsigned)(meta & NT_SUB_META_OUT_MASK) >> NT_SUB_META_OUT_SHIFT) % atlas->wall_out_count;
+                    rc = nt_world_wall_lrwh(&g_world_tiles, sx, sy);
+                    draw_wall_outline_cropped(atlas->wall_out_frame + out_idx, rc,
+                        floorf((float)(sx * 16 - 4 + (int)rc.l) - camera_x),
+                        floorf((float)(sy * 16 - 12 + (int)rc.r) - camera_y));
+                }
+            }
+        }
+        if (atlas->wall_trans_count) {
+            /* Adapted from macros_general.gml:64-73 per user request: fill visible exterior
+               (NT_SUB_TOP_SMALL and NT_SUB_EMPTY) with sprWall*Trans so no empty void appears on 400x240. */
+            for (sy = sy0; sy <= sy1; ++sy) {
+                for (sx = sx0; sx <= sx1; ++sx) {
+                    size_t sidx = (size_t)sy * (size_t)g_world_tiles.sub_width + (size_t)sx;
+                    uint8_t kind = g_world_tiles.sub_kind[sidx];
+                    unsigned frame;
+                    if (kind != NT_SUB_TOP_SMALL && kind != NT_SUB_EMPTY) continue;
+                    if (kind == NT_SUB_TOP_SMALL) {
+                        frame = atlas->wall_trans_frame +
+                            ((unsigned)(g_world_tiles.sub_meta[sidx] & NT_SUB_META_FRAME_MASK) % atlas->wall_trans_count);
+                    } else {
+                        uint32_t h = ((uint32_t)sx * 73856093u) ^ ((uint32_t)sy * 19349663u);
+                        frame = atlas->wall_trans_frame + (h % atlas->wall_trans_count);
+                    }
+                    draw_sheet_frame_at(frame,
+                        floorf((float)(sx * 16) - camera_x),
+                        floorf((float)(sy * 16 - 8) - camera_y),
+                        16.0f * NT_WORLD_SCALE, 16.0f * NT_WORLD_SCALE, 0);
+                }
+            }
+        }
+        if (atlas->wall_top_count) {
+            for (sy = sy0; sy <= sy1; ++sy) {
+                for (sx = sx0; sx <= sx1; ++sx) {
+                    size_t sidx = (size_t)sy * (size_t)g_world_tiles.sub_width + (size_t)sx;
+                    uint8_t meta;
+                    unsigned frame;
+                    if (g_world_tiles.sub_kind[sidx] != NT_SUB_WALL) continue;
+                    meta = g_world_tiles.sub_meta[sidx];
+                    frame = atlas->wall_top_frame + ((unsigned)(meta & NT_SUB_META_FRAME_MASK) % atlas->wall_top_count);
+                    draw_sheet_frame_at(frame,
+                        floorf((float)(sx * 16) - camera_x),
+                        floorf((float)(sy * 16 - 8) - camera_y),
+                        16.0f * NT_WORLD_SCALE, 16.0f * NT_WORLD_SCALE, 0);
+                }
+            }
+        }
+        /* Layer 4c2: Area 3 Trap flamethrower blocks drawn ON TOP of their 16x16 WallTop */
+        {
+            C2D_SpriteSheet wsheet = active_world_sheet();
+            size_t ti;
+            for (ti = 0; ti < NT_WORLD_PROP_CAPACITY; ++ti) {
+                const NtWorldProp *tp = &g_world_props.prop_storage[ti];
+                const NtPropAtlasSprite *pspr;
+                float px, py;
+                if (!g_world_props.prop_used[ti] || !tp->def || tp->dead) continue;
+                if (strcmp(tp->def->name, "Trap") != 0) continue;
+                pspr = nt_area_prop_sprite_find(current_area_id(), "Trap");
+                if (!pspr || !wsheet || !pspr->idle_count) continue;
+                px = floorf((tp->x + 8.0f) * NT_WORLD_SCALE - camera_x);
+                py = floorf(tp->y * NT_WORLD_SCALE - camera_y);
+                if (px < -32.0f || py < -32.0f || px > 432.0f || py > 272.0f) continue;
+                {
+                    C2D_Sprite sp;
+                    C2D_SpriteFromSheet(&sp, wsheet, pspr->idle_frame);
+                    if (sp.image.subtex && sp.image.subtex->width && sp.image.subtex->height) {
+                        /* Center sprTrap (32x24) directly onto the 16x16 WallTop [tp->x..+16, tp->y-8..+8] */
+                        C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                        C2D_SpriteSetPos(&sp, px, py);
+                        C2D_SpriteSetScale(&sp, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                        C2D_DrawSprite(&sp);
+                    }
+                }
+            }
+        }
+        /* Layer 4d: TopPot / TopDecal* (SubTopCont/Draw_0.gml:30-32) */
+        if (atlas->top_decal_count) {
+            uint16_t ti;
+            for (ti = 0; ti < g_world_props.top_decal_count; ++ti) {
+                const NtWorldDecal *d = &g_world_props.top_decals[ti];
+                float dx = floorf(d->x * NT_WORLD_SCALE - (float)atlas->top_decal_origin_x - camera_x);
+                float dy = floorf(d->y * NT_WORLD_SCALE - (float)atlas->top_decal_origin_y - camera_y);
+                if (dx < -32.0f || dy < -32.0f || dx > 416.0f || dy > 256.0f) continue;
+                draw_sheet_frame_native(atlas->top_decal_frame + (d->frame % atlas->top_decal_count), dx, dy);
+            }
+        }
+        /* Layer 4e: Corridor Bones / Decals (SubTopCont/Draw_0.gml:34-40) */
+        if (atlas->corridor_decal_count) {
+            C2D_SpriteSheet wsheet = active_world_sheet();
+            uint16_t bi;
+            for (bi = 0; bi < g_world_props.bones_count; ++bi) {
+                const NtWorldDecal *b = &g_world_props.bones[bi];
+                unsigned frame = atlas->corridor_decal_frame + (b->frame % atlas->corridor_decal_count);
+                float bx = floorf(b->x * NT_WORLD_SCALE - camera_x);
+                float by = floorf(b->y * NT_WORLD_SCALE - camera_y);
+                if (bx < -32.0f || by < -32.0f || bx > 416.0f || by > 256.0f) continue;
+                if (wsheet && frame < C2D_SpriteSheetCount(wsheet)) {
+                    C2D_Sprite sp;
+                    C2D_SpriteFromSheet(&sp, wsheet, frame);
+                    if (sp.image.subtex && sp.image.subtex->width && sp.image.subtex->height) {
+                        C2D_SpriteSetCenter(&sp,
+                            (float)atlas->corridor_decal_origin_x / (float)sp.image.subtex->width,
+                            (float)atlas->corridor_decal_origin_y / (float)sp.image.subtex->height);
+                        C2D_SpriteSetPos(&sp, bx, by);
+                        C2D_SpriteSetScale(&sp, (float)b->xscale * NT_WORLD_SCALE, NT_WORLD_SCALE);
+                        C2D_DrawSprite(&sp);
+                    }
+                }
+            }
+        }
+    } else {
         for (y = 0; y < map_height; ++y) for (x = 0; x < map_width; ++x) {
+            uint8_t tile = g_game.tiles[(size_t)y * (size_t)map_width + (size_t)x];
             float sx, sy;
-            if (g_game.tiles[(size_t)y * (size_t)map_width + (size_t)x] != NT_TILE_WALL) continue;
+            if (tile == NT_TILE_VOID) continue;
             sx = floorf((float)x * screen_tile - camera_x);
             sy = floorf((float)y * screen_tile - camera_y);
             if (sx < -screen_tile || sy < -screen_tile || sx > 400 || sy > 240) continue;
-            draw_tile_sprite(&g_wall_top_sprite, true, sx, floorf(sy - 8.0f * NT_WORLD_SCALE), 0);
+            if (tile == NT_TILE_FLOOR)
+                draw_tile_sprite(&g_floor_sprite, g_floor_ready, sx, sy,
+                    C2D_Color32(104, 80, 52, 255));
+            else
+                draw_tile_sprite(&g_wall_sprite, g_wall_ready, sx, sy,
+                    C2D_Color32(43, 49, 59, 255));
+        }
+        {
+            DrawContext context = { camera_x, camera_y };
+            nt_game_draw(&g_game, draw_game_entity, &context);
+        }
+        if (g_wall_top_ready) {
+            for (y = 0; y < map_height; ++y) for (x = 0; x < map_width; ++x) {
+                float sx, sy;
+                if (g_game.tiles[(size_t)y * (size_t)map_width + (size_t)x] != NT_TILE_WALL) continue;
+                sx = floorf((float)x * screen_tile - camera_x);
+                sy = floorf((float)y * screen_tile - camera_y);
+                if (sx < -screen_tile || sy < -screen_tile || sx > 400 || sy > 240) continue;
+                draw_tile_sprite(&g_wall_top_sprite, true, sx, floorf(sy - 8.0f * NT_WORLD_SCALE), 0);
+            }
         }
     }
     {
@@ -1790,6 +2557,38 @@ static void render_hud(unsigned fps)
             C2D_Color32(180, 220, 190, 255));
         return;
     }
+    if (g_gallery_mode) {
+        static const char *const sec_es[3] = { "Enemigos", "Personajes", "Props" };
+        static const char *const sec_en[3] = { "Enemies", "Characters", "Props" };
+        char line[64];
+        unsigned s;
+        C2D_TargetClear(g_bottom, C2D_Color32(18, 27, 38, 255));
+        C2D_SceneBegin(g_bottom);
+        C2D_TextBufClear(g_text_buffer);
+        C2D_TextParse(&text, g_text_buffer,
+            g_language == NT_LANGUAGE_ES ? "GALERIA DE SPRITES" : "SPRITE GALLERY");
+        C2D_DrawText(&text, C2D_WithColor, 12.0f, 14.0f, 0.1f, 0.62f, 0.62f,
+            C2D_Color32(255, 240, 140, 255));
+        for (s = 0u; s < 3u; ++s) {
+            const char *lbl = (g_language == NT_LANGUAGE_ES) ? sec_es[s] : sec_en[s];
+            const unsigned total = (s == 0u) ? gallery_enemy_total() :
+                (s == 1u ? (unsigned)nt_playable_character_count : (unsigned)nt_prop_def_count);
+            snprintf(line, sizeof(line), "%s %s (%u)",
+                (g_gallery_section == s) ? ">" : " ", lbl, total);
+            C2D_TextBufClear(g_text_buffer);
+            C2D_TextParse(&text, g_text_buffer, line);
+            C2D_DrawText(&text, C2D_WithColor, 18.0f, 54.0f + (float)s * 30.0f, 0.1f, 0.56f, 0.56f,
+                (g_gallery_section == s) ? C2D_Color32(255, 245, 170, 255) : C2D_Color32(200, 220, 235, 255));
+        }
+        C2D_TextBufClear(g_text_buffer);
+        C2D_TextParse(&text, g_text_buffer,
+            g_language == NT_LANGUAGE_ES ?
+                "L/R: cambiar seccion | Izq/Der: elemento\nArr/Abj: estado | B: volver al menu" :
+                "L/R: switch section | Left/Right: item\nUp/Down: state | B: back to menu");
+        C2D_DrawText(&text, C2D_WithColor, 12.0f, 170.0f, 0.1f, 0.42f, 0.42f,
+            C2D_Color32(175, 215, 225, 255));
+        return;
+    }
     if (!g_start_mode_confirmed) {
         const char *title = nt_language_get(g_language, NT_TEXT_START_MODE_TITLE);
         const char *regular = nt_language_get(g_language, NT_TEXT_START_GAME);
@@ -1831,21 +2630,37 @@ static void render_hud(unsigned fps)
         return;
     }
     if (g_debug_map_mode) {
-        const char *name = g_game.debug_enemy_name ? g_game.debug_enemy_name : "TODO(source)";
+        const char *name = g_debug_props_mode ?
+            (params ? params->name : "PROPS") :
+            (g_game.debug_enemy_name ? g_game.debug_enemy_name : "TODO(source)");
         C2D_TargetClear(g_bottom, C2D_Color32(18, 27, 38, 255));
         C2D_SceneBegin(g_bottom);
         C2D_TextBufClear(g_text_buffer);
         C2D_TextParse(&text, g_text_buffer,
-            nt_language_get(g_language, NT_TEXT_DEBUG_TITLE));
+            g_debug_props_mode ?
+                (g_language == NT_LANGUAGE_ES ? "MAPA DEBUG — PROPS DESTRUCTIBLES" : "DEBUG MAP — DESTRUCTIBLE PROPS") :
+                nt_language_get(g_language, NT_TEXT_DEBUG_TITLE));
         C2D_DrawText(&text, C2D_WithColor, 6, 6, 0.1f, 0.42f, 0.42f,
             C2D_Color32(255, 242, 190, 255));
         C2D_TextBufClear(g_text_buffer);
         C2D_TextParse(&text, g_text_buffer, name);
         C2D_DrawText(&text, C2D_WithColor, 6, 42, 0.1f, 0.55f, 0.55f,
             C2D_Color32(235, 242, 250, 255));
+        if (!g_debug_props_mode) {
+            char ind[64];
+            if (nt_game_format_debug_indicator(&g_game, g_language == NT_LANGUAGE_EN,
+                    ind, sizeof(ind)) > 0u) {
+                C2D_TextBufClear(g_text_buffer);
+                C2D_TextParse(&text, g_text_buffer, ind);
+                C2D_DrawText(&text, C2D_WithColor, 6, 66, 0.1f, 0.40f, 0.40f,
+                    C2D_Color32(140, 240, 255, 255));
+            }
+        }
         C2D_TextBufClear(g_text_buffer);
         C2D_TextParse(&text, g_text_buffer,
-            nt_language_get(g_language, NT_TEXT_DEBUG_CELL_HINT));
+            g_debug_props_mode ?
+                (g_language == NT_LANGUAGE_ES ? "L/R cambia zona" : "L/R change area") :
+                nt_language_get(g_language, NT_TEXT_DEBUG_CELL_HINT));
         C2D_DrawText(&text, C2D_WithColor, 6, 88, 0.1f, 0.44f, 0.44f,
             C2D_Color32(190, 220, 230, 255));
         C2D_TextBufClear(g_text_buffer);
@@ -1853,6 +2668,11 @@ static void render_hud(unsigned fps)
             nt_language_get(g_language, NT_TEXT_DEBUG_RESET_HINT));
         C2D_DrawText(&text, C2D_WithColor, 6, 116, 0.1f, 0.44f, 0.44f,
             C2D_Color32(190, 220, 230, 255));
+        C2D_TextBufClear(g_text_buffer);
+        C2D_TextParse(&text, g_text_buffer,
+            g_language == NT_LANGUAGE_ES ? "SELECT: Enemigos / Props  |  Y: Arma" : "SELECT: Enemies / Props  |  Y: Weapon");
+        C2D_DrawText(&text, C2D_WithColor, 6, 144, 0.1f, 0.42f, 0.42f,
+            C2D_Color32(170, 230, 185, 255));
         C2D_TextBufClear(g_text_buffer);
         C2D_TextParse(&text, g_text_buffer,
             nt_language_get(g_language, NT_TEXT_DEBUG_FIRE_HINT));
@@ -1981,6 +2801,15 @@ static void render_hud(unsigned fps)
         if (ch * (cscale / 0.34f) > 152.0f) cscale *= 152.0f / (ch * (cscale / 0.34f));
         C2D_DrawText(&ctrl_txt, C2D_WithColor, 198.0f, 34.0f, 0.15f, cscale, cscale,
             g_debug_run_mode ? C2D_Color32(255, 235, 165, 255) : C2D_Color32(205, 225, 240, 255));
+        if (g_debug_run_mode) {
+            char spr_line[32];
+            C2D_Text spr_txt;
+            snprintf(spr_line, sizeof(spr_line), "Sprites: %u", g_sprites_drawn_frame);
+            C2D_TextBufClear(g_text_buffer);
+            C2D_TextParse(&spr_txt, g_text_buffer, spr_line);
+            C2D_DrawText(&spr_txt, C2D_WithColor, 198.0f, 148.0f, 0.15f, 0.36f, 0.36f,
+                C2D_Color32(170, 235, 190, 255));
+        }
     }
     {
         const NtAreaAtlas *atlas = current_atlas();
@@ -2168,17 +2997,22 @@ int main(void)
                     } else { raw_input.pickup_pressed = true; pending_pickup = true; }
                     break;
                 case NT_CONTROL_NEXT_AREA:
-                    if (g_debug_map_mode && g_start_mode_confirmed) step_debug_enemy(-1);
-                    else raw_input.next_area = true;
+                    if (g_debug_map_mode && g_start_mode_confirmed) {
+                        if (g_debug_props_mode) step_debug_props_area(-1);
+                        else step_debug_enemy(-1);
+                    } else raw_input.next_area = true;
                     break;
                 case NT_CONTROL_NEXT_SUBAREA:
-                    if (g_debug_map_mode && g_start_mode_confirmed) step_debug_enemy(1);
-                    else raw_input.next_subarea = true;
+                    if (g_debug_map_mode && g_start_mode_confirmed) {
+                        if (g_debug_props_mode) step_debug_props_area(1);
+                        else step_debug_enemy(1);
+                    } else raw_input.next_subarea = true;
                     break;
                 case NT_CONTROL_REGENERATE:
-                    if (g_debug_map_mode && g_start_mode_confirmed)
-                        (void)begin_debug_enemy_cell();
-                    else raw_input.regenerate = true;
+                    if (g_debug_map_mode && g_start_mode_confirmed) {
+                        if (g_debug_props_mode) (void)begin_debug_props_room();
+                        else (void)begin_debug_enemy_cell();
+                    } else raw_input.regenerate = true;
                     break;
                 case NT_CONTROL_CYCLE: raw_input.cycle_weapon = true; pending_weapon = true; break;
                 case NT_CONTROL_QUIT:
@@ -2203,7 +3037,13 @@ int main(void)
                 case NT_CONTROL_SELECT_MODE:
                     if (g_language_confirmed && g_start_mode_confirmed && !g_gallery_mode &&
                         !g_char_select_mode && !(held & KEY_Y)) {
-                        g_paused = !g_paused;
+                        if (g_debug_map_mode) {
+                            g_debug_props_mode = !g_debug_props_mode;
+                            if (g_debug_props_mode) (void)begin_debug_props_room();
+                            else (void)begin_debug_enemy_cell();
+                        } else {
+                            g_paused = !g_paused;
+                        }
                     }
                     break;
                 }
@@ -2216,11 +3056,29 @@ int main(void)
                 g_start_mode_confirmed = false;
                 g_start_mode_cursor = 2u;
             }
-            if ((down & KEY_R) || (down & KEY_L)) {
-                g_gallery_section ^= 1u;
+            if (down & KEY_R) {
+                g_gallery_section = (g_gallery_section + 1u) % 3u;
                 g_gallery_state = 0u;
+                if (g_gallery_section == 0u || g_gallery_section == 2u) sync_gallery_area_atlas();
             }
-            if (g_gallery_section == 1u) {
+            if (down & KEY_L) {
+                g_gallery_section = (g_gallery_section + 2u) % 3u;
+                g_gallery_state = 0u;
+                if (g_gallery_section == 0u || g_gallery_section == 2u) sync_gallery_area_atlas();
+            }
+            if (g_gallery_section == 2u) {
+                if ((down & KEY_LEFT) && nt_prop_def_count) {
+                    g_gallery_prop = (g_gallery_prop + (unsigned)nt_prop_def_count - 1u) %
+                        (unsigned)nt_prop_def_count;
+                    sync_gallery_area_atlas();
+                }
+                if ((down & KEY_RIGHT) && nt_prop_def_count) {
+                    g_gallery_prop = (g_gallery_prop + 1u) % (unsigned)nt_prop_def_count;
+                    sync_gallery_area_atlas();
+                }
+                if (down & KEY_UP) g_gallery_state = (g_gallery_state + 2u) % 3u;
+                if (down & KEY_DOWN) g_gallery_state = (g_gallery_state + 1u) % 3u;
+            } else if (g_gallery_section == 1u) {
                 if ((down & KEY_LEFT) && nt_playable_character_count)
                     g_gallery_char = (g_gallery_char + (unsigned)nt_playable_character_count - 1u) %
                         (unsigned)nt_playable_character_count;
@@ -2229,13 +3087,13 @@ int main(void)
                 if (down & KEY_UP) g_gallery_state = (g_gallery_state + 3u) % 4u;
                 if (down & KEY_DOWN) g_gallery_state = (g_gallery_state + 1u) % 4u;
             } else {
-                if ((down & KEY_LEFT) && nt_area1_enemy_count) {
-                    g_gallery_enemy = (g_gallery_enemy + (unsigned)nt_area1_enemy_count - 1u) %
-                        (unsigned)nt_area1_enemy_count;
+                if ((down & KEY_LEFT) && gallery_enemy_total()) {
+                    const unsigned total = gallery_enemy_total();
+                    g_gallery_enemy = (g_gallery_enemy + total - 1u) % total;
                     sync_gallery_area_atlas();
                 }
-                if ((down & KEY_RIGHT) && nt_area1_enemy_count) {
-                    g_gallery_enemy = (g_gallery_enemy + 1u) % (unsigned)nt_area1_enemy_count;
+                if ((down & KEY_RIGHT) && gallery_enemy_total()) {
+                    g_gallery_enemy = (g_gallery_enemy + 1u) % gallery_enemy_total();
                     sync_gallery_area_atlas();
                 }
                 if (down & KEY_UP) g_gallery_state = (g_gallery_state + 5u) % 6u;
@@ -2383,8 +3241,129 @@ int main(void)
                 pending_fire = false;
                 break;
             }
-            if (pending_pickup) (void)nt_game_pickup_nearest(&g_game);
+            if (pending_pickup) {
+                (void)nt_game_pickup_nearest(&g_game);
+                pending_pickup = false;
+            }
             nt_game_step(&g_game, game_input);
+            nt_world_props_step(&g_world_props);
+            /* Trap/Alarm_0.gml + Step_0.gml: Scrapyards flamethrower block alternates Left/Right & Up/Down */
+            if ((!g_debug_map_mode || (!g_debug_props_mode && g_game.debug_enemy_name &&
+                strcmp(g_game.debug_enemy_name, "Trap") == 0)) &&
+                g_world_tiles_ready && !g_game.portal_active) {
+                size_t ti;
+                for (ti = 0; ti < NT_WORLD_PROP_CAPACITY; ++ti) {
+                    NtWorldProp *tp = &g_world_props.prop_storage[ti];
+                    int sx, sy;
+                    if (!g_world_props.prop_used[ti] || !tp->def || tp->dead) continue;
+                    if (strcmp(tp->def->name, "Trap") != 0) continue;
+                    sx = (int)floorf(tp->x / 16.0f);
+                    sy = (int)floorf(tp->y / 16.0f);
+                    if (!nt_world_sub_is_wall(&g_world_tiles, sx, sy)) {
+                        /* Trap/Step_0.gml:27: destroy Trap if its 16x16 wall was blown up! */
+                        NtHandle h = { (uint16_t)ti, g_world_props.prop_generations[ti] };
+                        (void)nt_pool_release(&g_world_props.prop_pool, h);
+                        continue;
+                    }
+                    if (tp->trap_alarm > 0u) {
+                        --tp->trap_alarm;
+                    } else {
+                        tp->trap_side = (uint8_t)(!tp->trap_side);
+                        tp->trap_alarm = 90u; /* Trap/Alarm_0.gml:3 */
+                        tp->trap_fire = 45u;  /* Trap/Alarm_0.gml:4 */
+                    }
+                    if (tp->trap_fire > 0u) {
+                        /* Trap/Step_0.gml:4-22: fire TrapFire from exact GML nozzle offsets */
+                        if ((tp->trap_fire & 1u) == 0u) {
+                            if (tp->trap_side) {
+                                if (!nt_world_sub_is_wall(&g_world_tiles, sx - 1, sy))
+                                    nt_game_spawn_trap_fire(&g_game, tp->x - 4.0f, tp->y + 2.0f, 180.0f);
+                                if (!nt_world_sub_is_wall(&g_world_tiles, sx + 1, sy))
+                                    nt_game_spawn_trap_fire(&g_game, tp->x + 20.0f, tp->y + 2.0f, 0.0f);
+                            } else {
+                                if (!nt_world_sub_is_wall(&g_world_tiles, sx, sy - 1))
+                                    nt_game_spawn_trap_fire(&g_game, tp->x + 8.0f, tp->y - 8.0f, 90.0f);
+                                if (!nt_world_sub_is_wall(&g_world_tiles, sx, sy + 1))
+                                    nt_game_spawn_trap_fire(&g_game, tp->x + 8.0f, tp->y + 16.0f, 270.0f);
+                            }
+                        }
+                        --tp->trap_fire;
+                    }
+                }
+            }
+            /* SnowBot/Collision_Car.gml:1-33: SnowBot picks up live Car/FrozenCar -> becomes SnowBotCar */
+            {
+                size_t ci;
+                for (ci = 0; ci < NT_WORLD_PROP_CAPACITY; ++ci) {
+                    NtWorldProp *cp;
+                    if (!g_world_props.prop_used[ci]) continue;
+                    cp = &g_world_props.prop_storage[ci];
+                    if (!cp->def || cp->dead) continue;
+                    if (strcmp(cp->def->name, "Car") != 0 &&
+                        strcmp(cp->def->name, "FrozenCar") != 0) continue;
+                    if (nt_game_try_snowbot_pickup_car(&g_game, cp->x, cp->y, 18.0f,
+                            strcmp(cp->def->name, "Car") == 0)) {
+                        NtHandle h;
+                        h.index = (uint16_t)ci;
+                        h.generation = g_world_props.prop_generations[ci];
+                        (void)nt_pool_release(&g_world_props.prop_pool, h);
+                    }
+                }
+            }
+            {
+                size_t pi;
+                for (pi = 0; pi < NT_GAME_PROJECTILE_CAPACITY; ++pi) {
+                    NtGameProjectile *pr;
+                    float rad;
+                    int32_t dmg;
+                    NtPropHitResult hr;
+                    if (!g_game.projectile_used[pi]) continue;
+                    pr = &g_game.projectile_storage[pi];
+                    if (pr->fading) continue;
+                    rad = pr->area_effect ? pr->effect_radius : (pr->slash ? 14.0f : 5.0f);
+                    dmg = (int32_t)(pr->damage > 1.0f ? pr->damage : 1.0f);
+                    hr = nt_world_props_damage_circle(&g_world_props, pr->x, pr->y, rad, dmg,
+                        g_level_seed ^ (uint32_t)pi);
+                    if (hr.hit) {
+                        if (!pr->slash && !pr->area_effect && !pr->bolt) {
+                            /* Properly release allied & enemy projectiles from NtPool so no sprite freezes! */
+                            nt_game_destroy_projectile(&g_game, pi);
+                        }
+                        if (hr.destroyed) {
+                            if (hr.fx == NT_PROP_FX_DROP_PIZZA_HP) {
+                                if (((g_level_seed ^ (uint32_t)hr.x) % 5u) == 0u)
+                                    (void)nt_game_add_pickup(&g_game, NT_PICKUP_HEALTH, hr.x, hr.y, 12.0f, 0u, 2);
+                            } else if (hr.fx == NT_PROP_FX_DROP_COCOON) {
+                                /* Cocoon/Destroy_0.gml:1-2: 1/3 Gator, else scrDrop(30, 0) (30% drop, 70% nothing) */
+                                uint32_t roll = (g_level_seed ^ (uint32_t)hr.x ^ ((uint32_t)pi << 8));
+                                if ((roll % 3u) == 0u) {
+                                    (void)nt_game_spawn_enemy(&g_game, "Gator", hr.x, hr.y, g_level_seed ^ (uint32_t)pi);
+                                } else if (((roll / 3u) % 10u) < 3u) {
+                                    (void)nt_game_add_pickup(&g_game, NT_PICKUP_AMMO, hr.x, hr.y, 12.0f, 0u, 8);
+                                }
+                            } else if (hr.fx == NT_PROP_FX_SPAWN_FREAKS) {
+                                unsigned fi;
+                                for (fi = 0; fi < 3u; ++fi)
+                                    (void)nt_game_spawn_enemy(&g_game, "Freak",
+                                        hr.x + (float)((int)fi - 1) * 10.0f, hr.y, g_level_seed + fi);
+                            } else if (hr.fx == NT_PROP_FX_EXPLOSION) {
+                                nt_game_spawn_explosion(&g_game, hr.x, hr.y, 32.0f, 10.0f, 0u);
+                            } else if (hr.fx == NT_PROP_FX_GREEN_EXPLOSION) {
+                                nt_game_spawn_explosion(&g_game, hr.x, hr.y, 32.0f, 10.0f, 1u);
+                            } else if (hr.fx == NT_PROP_FX_TOXIC_GAS) {
+                                nt_game_spawn_explosion(&g_game, hr.x, hr.y, 28.0f, 8.0f, 3u);
+                            } else if (hr.fx == NT_PROP_FX_WATER_MINE) {
+                                nt_game_spawn_explosion(&g_game, hr.x, hr.y, 28.0f, 8.0f, 4u);
+                            } else if (hr.fx == NT_PROP_FX_SPAWN_SNOWBANDITS) {
+                                unsigned bi;
+                                for (bi = 0; bi < 3u; ++bi)
+                                    (void)nt_game_spawn_enemy(&g_game, "Bandit",
+                                        hr.x + (float)((int)bi - 1) * 12.0f, hr.y, g_level_seed + bi);
+                            }
+                        }
+                    }
+                }
+            }
             if (g_game.portal_transition_ready && !g_transition_pending) {
                 const NtAreaParams *area_params = current_area_params();
                 if (area_params && g_subarea < area_params->max_subarea) {

@@ -81,6 +81,13 @@ compile_run test_world_collision source/nt_gameplay.c source/nt_entity.c \
 compile_run test_population source/nt_gameplay.c source/nt_entity.c \
   source/nt_pool.c source/nt_levelgen.c source/nt_area_params.c \
   data/nt_weapon_data.c data/nt_enemy_data.c data/nt_chest_data.c data/nt_character_data.c tests/test_population.c
+compile_run test_world_tiles source/nt_world_tiles.c source/nt_levelgen.c \
+  source/nt_area_params.c tests/test_world_tiles.c
+compile_run test_world_props source/nt_world_props.c source/nt_world_tiles.c \
+  source/nt_pool.c source/nt_levelgen.c source/nt_area_params.c \
+  source/nt_area_atlases.c source/nt_gameplay.c source/nt_entity.c \
+  data/nt_prop_data.c data/nt_weapon_data.c data/nt_enemy_data.c \
+  data/nt_chest_data.c data/nt_character_data.c tests/test_world_props.c
 
 printf '%s de %s suites PASS; %s FAIL.\n' "$PASSED" "$TOTAL" "$FAILED"
 [ "$FAILED" -eq 0 ]

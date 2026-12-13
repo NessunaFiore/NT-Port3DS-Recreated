@@ -7,6 +7,7 @@
 
 #include <math.h>
 #include <limits.h>
+#include <stdio.h>
 #include <string.h>
 
 #define NT_PI 3.14159265358979323846f
@@ -128,6 +129,16 @@ static bool enemy_blocked(const NtGame *game, const NtGameEnemy *enemy,
 {
     int min_x, max_x, min_y, max_y, tx, ty;
     if (!game->tiles || !game->map_width || !game->map_height) return true;
+    if (game->world_is_walkable && !game->debug_map_active) {
+        min_x = (int)floorf((x - enemy->mask_left) / 16.0f);
+        max_x = (int)floorf((x + enemy->mask_right) / 16.0f);
+        min_y = (int)floorf((y - enemy->mask_top) / 16.0f);
+        max_y = (int)floorf((y + enemy->mask_bottom) / 16.0f);
+        for (ty = min_y; ty <= max_y; ++ty) for (tx = min_x; tx <= max_x; ++tx) {
+            if (!game->world_is_walkable(game->world_cb_user, tx, ty)) return true;
+        }
+        return false;
+    }
     min_x = (int)floorf((x - enemy->mask_left) / NT_GAME_TILE_SIZE);
     max_x = (int)floorf((x + enemy->mask_right) / NT_GAME_TILE_SIZE);
     min_y = (int)floorf((y - enemy->mask_top) / NT_GAME_TILE_SIZE);
@@ -148,11 +159,19 @@ static bool enemy_line_blocked(const NtGame *game, float x0, float y0,
     unsigned i;
     for (i = 1; i <= steps; ++i) {
         const float t = (float)i / (float)(steps ? steps : 1u);
-        const int tx = (int)floorf((x0 + dx * t) / NT_GAME_TILE_SIZE);
-        const int ty = (int)floorf((y0 + dy * t) / NT_GAME_TILE_SIZE);
-        if (tx < 0 || ty < 0 || tx >= game->map_width || ty >= game->map_height ||
-            game->tiles[(size_t)ty * game->map_width + (size_t)tx] == NT_TILE_WALL)
-            return true;
+        const float px = x0 + dx * t;
+        const float py = y0 + dy * t;
+        if (game->world_is_wall && !game->debug_map_active) {
+            if (game->world_is_wall(game->world_cb_user,
+                (int)floorf(px / 16.0f), (int)floorf(py / 16.0f)))
+                return true;
+        } else {
+            const int tx = (int)floorf(px / NT_GAME_TILE_SIZE);
+            const int ty = (int)floorf(py / NT_GAME_TILE_SIZE);
+            if (tx < 0 || ty < 0 || tx >= game->map_width || ty >= game->map_height ||
+                game->tiles[(size_t)ty * game->map_width + (size_t)tx] == NT_TILE_WALL)
+                return true;
+        }
     }
     return false;
 }
@@ -186,9 +205,9 @@ static bool spawn_enemy_projectile(NtGame *game, float x, float y,
     /* Enemy shots are critical: callers retry when the fixed pool is full. */
     if (handle.index == UINT16_MAX || !p) return false;
     memset(p, 0, sizeof(*p));
-    /* Spawn projectile from weapon muzzle (10 px ahead along firing direction) when not a radial burst. */
+    /* Spawn projectile from weapon muzzle (8 px ahead along firing direction) when not a radial burst or TrapFire. */
     if (projectile_kind != 7u && projectile_kind != 18u && projectile_kind != 16u &&
-        projectile_kind != 19u && !projectile_wall_at(game,
+        projectile_kind != 19u && projectile_kind != 22u && !projectile_wall_at(game,
             x + cosf(angle_degrees * NT_PI / 180.0f) * 8.0f,
             y - sinf(angle_degrees * NT_PI / 180.0f) * 8.0f, nt_bullet_mask_extents[0])) {
         p->x = x + cosf(angle_degrees * NT_PI / 180.0f) * 8.0f;
@@ -211,7 +230,7 @@ static bool spawn_enemy_projectile(NtGame *game, float x, float y,
     else if (projectile_kind == 19u)
         p->lifetime_ticks = 90u; /* PopoNade/Create_0.gml:4 alarm[0] = 90 */
     else if (projectile_kind == 22u)
-        p->lifetime_ticks = 26u; /* TrapFire flame stream lifetime */
+        p->lifetime_ticks = 28u; /* TrapFire/Create_0.gml:2 + Other_7: 7 frames / 0.25 = 28 ticks */
     else
         p->lifetime_ticks = 0u;
     return true;
@@ -262,13 +281,16 @@ static bool is_idpd_enemy(const char *name)
 static bool is_idpd_projectile(uint8_t hostile)
 {
     return hostile == 9u || hostile == 10u || hostile == 11u ||
-        hostile == 18u || hostile == 19u;
+        hostile == 18u || hostile == 19u || hostile == 23u;
 }
 
 static void clear_walls_radius(NtGame *game, float x, float y, float radius)
 {
     int tx, ty, cx, cy;
     if (!game || game->debug_map_active || !game->tiles || !game->map_width || !game->map_height) return;
+    if (game->world_on_wall_destroy) {
+        game->world_on_wall_destroy(game->world_cb_user, x, y, radius);
+    }
     cx = (int)floorf(x / NT_GAME_TILE_SIZE);
     cy = (int)floorf(y / NT_GAME_TILE_SIZE);
     for (ty = cy - 1; ty <= cy + 1; ++ty) {
@@ -281,14 +303,7 @@ static void clear_walls_radius(NtGame *game, float x, float y, float radius)
                 const float wx = (float)tx * NT_GAME_TILE_SIZE + 16.0f;
                 const float wy = (float)ty * NT_GAME_TILE_SIZE + 16.0f;
                 if (hypotf(wx - x, wy - y) <= radius) {
-                    NtGameShell *pop = (NtGameShell *)nt_ring_push(&game->decor_ring);
                     game->terrain_storage[idx] = NT_TILE_FLOOR;
-                    if (pop) {
-                        memset(pop, 0, sizeof(*pop));
-                        pop->x = wx; pop->y = wy;
-                        pop->life_frames = 8u;
-                        pop->bullet_hit = 4u;
-                    }
                 }
             }
         }
@@ -347,6 +362,15 @@ static void update_enemy_animation(NtGameEnemy *enemy, const NtEntity *entity)
             }
             return;
         }
+    }
+    if (strcmp(name, "MaggotSpawn") == 0 && enemy->animation_state == NT_GAME_STATE_TELL) {
+        /* MaggotSpawn/Other_10.gml:9-13: sprMSpawnChrg (4 frames @ 0.4/tick). */
+        enemy->image_index += 0.4f;
+        if (enemy->image_index >= 4.0f) {
+            enemy->animation_state = NT_GAME_STATE_IDLE;
+            enemy->image_index = 0.0f;
+        }
+        return;
     }
     if (enemy->fire_ticks) {
         const bool is_tell = strcmp(name, "Mimic") == 0 ||
@@ -441,10 +465,13 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
     float acceleration = 0.0f, maximum_speed = 3.0f, minimum_speed = 0.0f;
     float speed;
 
-    if (visible) enemy->facing = player->x < entity->x ? -1 : 1;
+    if (visible && !enemy->is_prop && strcmp(name, "MaggotSpawn") != 0 &&
+        strcmp(name, "SnowMan") != 0)
+        enemy->facing = player->x < entity->x ? -1 : 1;
 
     if (enemy->is_prop) {
-        if ((strcmp(name, "RadChest") == 0 || strcmp(name, "RadMaggotChest") == 0)) {
+        if ((strcmp(name, "RadChest") == 0 || strcmp(name, "RadChestBig") == 0 ||
+            strcmp(name, "RadMaggotChest") == 0)) {
             if (!game->debug_map_active && player && distance < 18.0f) {
                 /* RadChest/Collision_Player.gml:1-4: breaks when player walks over it! */
                 (void)nt_game_damage_enemy(game, enemy->entity, 999.0f, 0.0f, 0.0f);
@@ -550,7 +577,7 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
         }
         if (enemy->roll_ticks == 0u) enemy->body_angle = 0.0f;
     }
-    if (enemy->flight_phase > 0u) {
+    if (enemy->flight_phase > 0u && enemy->source && strcmp(enemy->source->name, "Raven") == 0) {
         /* RavenFly/Step_0.gml:4-26: Lift (z -= 3) -> Fly (6 px/tick) -> Land (z += 3). */
         if (enemy->flight_phase == 1u) {
             enemy->flight_z -= 3.0f;
@@ -592,12 +619,10 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
     if (enemy->alarm_ticks) --enemy->alarm_ticks;
     if (enemy->alarm2_ticks) --enemy->alarm2_ticks;
     else if (is_mimic_name(name) && enemy->animation_state == NT_GAME_STATE_TELL) {
+        /* Mimic/Alarm_2.gml:1-2: return from spr*MimicTell to spr*MimicIdle (never chases!). */
         enemy->fire_ticks = 0u;
         enemy->animation_state = NT_GAME_STATE_IDLE;
-        if (visible && distance < 48.0f) {
-            enemy->rage = 1u;
-            enemy->walk_ticks = 10u;
-        }
+        enemy->image_index = 0.0f;
     }
     /* SuperFrog/Alarm_2.gml:1-2: EnemyBullet2 every 3 ticks while moving (walk_ticks > 0). */
     if (strcmp(name, "SuperFrog") == 0 && enemy->walk_ticks > 0u && !enemy->alarm2_ticks) {
@@ -605,14 +630,11 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
             rng_range(&game->rng, 0.0f, 360.0f), 2.0f, 2.0f, 2.0f, 4u);
         enemy->alarm2_ticks = 3u;
     }
-    if (is_mimic_name(name) && !enemy->rage &&
-        (entity->hp < enemy->max_hp ||
-            (!game->debug_map_active && visible && distance < 48.0f))) {
-        /* Mimic/Other_10.gml:5 wakes up when damaged or player < 48 px. */
-        enemy->rage = 1u;
-        enemy->fire_ticks = 0u;
-        enemy->alarm2_ticks = 0u;
-        enemy->animation_state = NT_GAME_STATE_IDLE;
+    if (is_mimic_name(name) && visible && distance < 48.0f &&
+        enemy->animation_state == NT_GAME_STATE_HURT) {
+        /* Mimic/Other_10.gml:5-7: snap jaws (spr_walk = sprMimicFire) when hurt & target < 48 px. */
+        enemy->animation_state = NT_GAME_STATE_WALK;
+        enemy->image_index = 0.0f;
     }
     if (enemy->fire_ticks && enemy->alarm2_ticks == 0u) {
         if (strcmp(name, "Scorpion") == 0) {
@@ -640,17 +662,18 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
                 enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 40.0f, 50.0f); /* GoldScorpion/Alarm_2.gml */
             }
         } else if (strcmp(name, "JungleFly") == 0) {
+            /* FiredMaggot/Create_0.gml:3: meleedamage = 1. */
             (void)spawn_enemy_projectile(game, entity->x, entity->y,
                 enemy->gun_angle + rng_range(&game->rng, -1.0f, 1.0f),
-                5.0f, 0.0f, 0.0f, 6u);
+                5.0f, 1.0f, 0.0f, 6u);
             --enemy->fire_ticks;
             enemy->alarm2_ticks = 2u;
         } else if (strcmp(name, "MeleeBandit") == 0 ||
             enemy->source->behavior_family == NT_ENEMY_FAMILY_MELEE) {
-            /* EnemySlash/Create_0.gml: damage 5; EliteInspector/Alarm_2.gml: PopoSlash damage 8. */
+            /* MeleeBandit/Alarm_2.gml:2 & EliteInspector/Alarm_2.gml:12: exact gunangle (0 spread). */
             const bool elite_insp = strcmp(name, "EliteInspector") == 0;
             (void)spawn_enemy_projectile(game, entity->x, entity->y,
-                enemy->gun_angle + rng_range(&game->rng, -5.0f, 5.0f),
+                enemy->gun_angle,
                 2.0f, elite_insp ? 8.0f : 5.0f, 0.0f, elite_insp ? 18u : 7u);
             if (elite_insp) {
                 entity->vx += cosf(enemy->gun_angle * NT_PI / 180.0f) * 6.0f;
@@ -659,14 +682,15 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
             enemy->weapon_angle_offset = -enemy->weapon_angle_offset;
             enemy->fire_ticks = 0u;
         } else if (strcmp(name, "GoldSnowTank") == 0 && enemy->ammo > 0u) {
-            /* GoldSnowTank/Alarm_2.gml:1-25: JockRocket on ammo==16 + twin sine EnemyBullet4. */
+            /* GoldSnowTank/Alarm_2.gml:2-31: JockRocket on ammo==16 + twin EnemyBullet4 (+-sin(wave)*15, wave+=0.1). */
             if (enemy->ammo == 16u) {
+                /* GoldSnowTank/Alarm_2.gml:3-9: JockRocket with sprGoldRocket (hostile=24). */
                 (void)spawn_enemy_projectile(game, entity->x, entity->y,
-                    enemy->gun_angle, 2.0f, 4.0f, 4.0f, 12u);
+                    enemy->gun_angle, 2.0f, 4.0f, 4.0f, 24u);
             }
             {
-                const float wave = (float)(16u - enemy->ammo) * 0.4f;
-                const float spread = sinf(wave) * 20.0f;
+                const float wave = (float)(16u - enemy->ammo) * 0.1f;
+                const float spread = sinf(wave) * 15.0f;
                 (void)spawn_enemy_projectile(game, entity->x, entity->y,
                     enemy->gun_angle + spread, 12.0f, 3.0f, 4.0f, 5u);
                 (void)spawn_enemy_projectile(game, entity->x, entity->y,
@@ -676,11 +700,11 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
             enemy->alarm2_ticks = 2u;
             if (!enemy->ammo) {
                 enemy->fire_ticks = 0u; enemy->aiming = 0u;
-                enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 35.0f, 50.0f); /* GoldSnowTank post-salvo pause */
+                enemy->alarm_ticks = 10u; /* GoldSnowTank/Alarm_2.gml:36 */
             }
         } else if (strcmp(name, "SnowTank") == 0 && enemy->ammo > 0u) {
-            /* SnowTank/Alarm_2.gml: twin sinusoidal EnemyBullet4 (spd 12, +-sin*20) every 2 ticks. */
-            const float wave = (float)(16u - enemy->ammo) * 0.4f;
+            /* SnowTank/Alarm_2.gml:4-13: twin sinusoidal EnemyBullet4 (+-sin(wave)*20, wave+=0.1) every 2 ticks. */
+            const float wave = (float)(16u - enemy->ammo) * 0.1f;
             const float spread = sinf(wave) * 20.0f;
             (void)spawn_enemy_projectile(game, entity->x, entity->y,
                 enemy->gun_angle + spread, 12.0f, 3.0f, 4.0f, 5u);
@@ -690,18 +714,18 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
             enemy->alarm2_ticks = 2u;
             if (!enemy->ammo) {
                 enemy->fire_ticks = 0u; enemy->aiming = 0u;
-                enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 45.0f, 70.0f); /* SnowTank/Alarm_1.gml: 40+random(30) */
+                enemy->alarm_ticks = 10u; /* SnowTank/Alarm_2.gml:18 (4 / 0.4 = 10) */
             }
         } else if (strcmp(name, "BuffGator") == 0) {
-            /* BuffGator/Alarm_2.gml: fires 1 huge EnemyFlak (hostile=20) after 15-tick HitWarning. */
+            /* BuffGator/Alarm_2.gml:6-17: 1 EnemyFlak (+-25 deg, spd 8..10) + alarm1=20..25. */
             (void)spawn_enemy_projectile(game, entity->x, entity->y,
                 enemy->gun_angle + rng_range(&game->rng, -25.0f, 25.0f),
                 rng_range(&game->rng, 8.0f, 10.0f), 4.0f, 4.0f, 20u);
             enemy->fire_ticks = 0u;
             enemy->ammo = 0u;
-            enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 45.0f, 65.0f); /* BuffGator/Alarm_2.gml */
+            enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 20.0f, 25.0f); /* BuffGator/Alarm_2.gml:17 */
         } else if (strcmp(name, "Gator") == 0) {
-            /* Gator/Alarm_2.gml: fires 6 EnemyBullet3 (+-25 deg, spd 10..14) after 10-tick HitWarning. */
+            /* Gator/Alarm_2.gml:5-18: 6 EnemyBullet3 (+-25 deg, spd 10..14) + alarm1=20..25. */
             unsigned p_i;
             for (p_i = 0; p_i < 6u; ++p_i)
                 (void)spawn_enemy_projectile(game, entity->x, entity->y,
@@ -709,18 +733,20 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
                     rng_range(&game->rng, 10.0f, 14.0f), 1.0f, 3.0f, 8u);
             enemy->fire_ticks = 0u;
             enemy->ammo = 0u;
-            enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 30.0f, 45.0f); /* Gator/Alarm_2.gml */
+            enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 20.0f, 25.0f); /* Gator/Alarm_2.gml:18 */
         } else if (strcmp(name, "ExploGuardian") == 0) {
             if (enemy->rage == 1u) {
-                /* ExploGuardian/Alarm_2.gml: 60-tick charge finished -> 14 radial ExploguardianBullet (spd 10). */
+                /* ExploGuardian/Alarm_2.gml:2-15: random base angle, 14x ExploGuardianBullet (dmg 2, spd 10) + PortalClear. */
+                const float base_ang = rng_range(&game->rng, 0.0f, 360.0f);
                 unsigned s;
                 for (s = 0; s < 14u; ++s)
                     (void)spawn_enemy_projectile(game, entity->x, entity->y,
-                        (float)s * 24.0f, 10.0f, 3.0f, 3.0f, 15u);
+                        base_ang + (float)s * 24.0f, 10.0f, 2.0f, 3.0f, 15u);
+                clear_walls_radius(game, entity->x, entity->y, 28.0f); /* ExploGuardian/Alarm_2.gml:15 */
                 enemy->rage = 0u;
                 enemy->fire_ticks = 12u;
                 enemy->alarm2_ticks = 12u;
-                enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 35.0f, 50.0f);
+                enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 50.0f, 70.0f); /* Post-shot recovery before next charge */
             } else {
                 enemy->fire_ticks = 0u;
             }
@@ -749,18 +775,18 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
             enemy->fire_ticks = 0u;
             enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 30.0f, 50.0f); /* Wolf/Alarm_1..2.gml */
         } else if (strcmp(name, "Crab") == 0 && enemy->ammo > 0u) {
-            /* Crab/Alarm_2.gml: 8-tick rapid twin spray of 2x EnemyBullet2 (+-20 deg, spd 5..7). */
+            /* Crab/Alarm_2.gml:4-22: 8-tick twin-lobe spray (-20 +-3 and +20 +-3 deg, spd 5..7, alarm2=1). */
             (void)spawn_enemy_projectile(game, entity->x, entity->y,
-                enemy->gun_angle + rng_range(&game->rng, -20.0f, 20.0f),
+                enemy->gun_angle - 20.0f + rng_range(&game->rng, -3.0f, 3.0f),
                 rng_range(&game->rng, 5.0f, 7.0f), 2.0f, 2.0f, 4u);
             (void)spawn_enemy_projectile(game, entity->x, entity->y,
-                enemy->gun_angle + rng_range(&game->rng, -20.0f, 20.0f),
+                enemy->gun_angle + 20.0f + rng_range(&game->rng, -3.0f, 3.0f),
                 rng_range(&game->rng, 5.0f, 7.0f), 2.0f, 2.0f, 4u);
             --enemy->ammo;
-            enemy->alarm2_ticks = 2u;
+            enemy->alarm2_ticks = 1u; /* Crab/Alarm_2.gml:20 */
             if (!enemy->ammo) {
                 enemy->fire_ticks = 0u;
-                enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 40.0f, 50.0f); /* Crab/Alarm_2.gml */
+                enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 40.0f, 50.0f); /* Crab/Alarm_2.gml:24 */
             }
         } else if (strcmp(name, "Turret") == 0 && enemy->ammo > 0u) {
             /* Turret/Alarm_2.gml:1-15: 10-round rapid EnemyBullet1 burst (spd 8, alarm2=3), then alarm1=10..15. */
@@ -834,31 +860,47 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
             }
         } else if ((strcmp(name, "Shielder") == 0 || strcmp(name, "EliteShielder") == 0 ||
             strcmp(name, "EliteGrunt") == 0) && enemy->ammo > 0u) {
-            /* Rapid bursts: Shielder (8x IDPDBullet), EliteShielder (6x PopoPlasma), EliteGrunt (3x IDPDBullet). */
+            /* Shielder/Alarm_2.gml:6-15 (8x IDPDBullet +-10, spd 8, recoil 0.5);
+               EliteShielder/Alarm_2.gml:6-14 (6x PopoPlasma +-10, spd 1.5, recoil 0.5);
+               EliteGrunt/Alarm_2.gml:5-13 (3x IDPDBullet +-2, spd 10, alarm2=3). */
             const bool plasma = strcmp(name, "EliteShielder") == 0;
-            const float spd = plasma ? 3.5f : (strcmp(name, "EliteGrunt") == 0 ? 10.0f : 8.0f);
+            const bool egrunt = strcmp(name, "EliteGrunt") == 0;
+            const float spd = plasma ? 1.5f : (egrunt ? 10.0f : 8.0f);
+            const float spread = egrunt ? 2.0f : 10.0f;
             (void)spawn_enemy_projectile(game, entity->x, entity->y,
-                enemy->gun_angle + rng_range(&game->rng, -10.0f, 10.0f),
+                enemy->gun_angle + rng_range(&game->rng, -spread, spread),
                 spd, plasma ? 8.0f : 3.0f, 3.0f, plasma ? 11u : 9u);
+            if (!egrunt) {
+                entity->vx -= cosf(enemy->gun_angle * NT_PI / 180.0f) * 0.5f;
+                entity->vy += sinf(enemy->gun_angle * NT_PI / 180.0f) * 0.5f;
+            }
             --enemy->ammo;
             enemy->alarm2_ticks = plasma ? 4u : 3u;
             if (!enemy->ammo) {
                 enemy->fire_ticks = 0u;
-                enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 35.0f, 50.0f); /* Post-burst reload pause */
+                enemy->alarm_ticks = egrunt ? (uint16_t)rng_range(&game->rng, 14.0f, 16.0f) :
+                    (uint16_t)rng_range(&game->rng, 35.0f, 50.0f);
             }
         } else if (strcmp(name, "Salamander") == 0 && enemy->ammo > 0u) {
-            /* Salamander/Alarm_2.gml:1-24: dense interconnected TrapFire (hostile=22) flame stream every tick! */
-            const float wave = (float)(30u - enemy->ammo) * 0.18f;
-            const float ang = enemy->gun_angle + sinf(wave) * 70.0f;
-            (void)spawn_enemy_projectile(game,
-                entity->x + cosf(ang * NT_PI / 180.0f) * 12.0f,
-                entity->y - sinf(ang * NT_PI / 180.0f) * 12.0f,
-                ang, 6.0f, 1.0f, 1.0f, 22u);
+            /* Salamander/Alarm_2.gml:1-24: sweeping TrapFire (hostile=22, wave+=0.03, spd 6). */
+            enemy->walk_ticks = 0u;
+            enemy->weapon_angle_offset += 0.03f;
+            {
+                const float ang = enemy->gun_angle + sinf(enemy->weapon_angle_offset) * 70.0f;
+                const float ca = cosf(ang * NT_PI / 180.0f);
+                const float sa = sinf(ang * NT_PI / 180.0f);
+                enemy->facing = ca >= 0.0f ? 1 : -1;
+                (void)spawn_enemy_projectile(game,
+                    entity->x + ca * 12.0f,
+                    entity->y - sa * 12.0f,
+                    ang, 6.0f, 1.0f, 1.0f, 22u);
+            }
             --enemy->ammo;
+            enemy->fire_ticks = 4u;
             enemy->alarm2_ticks = 1u;
             if (!enemy->ammo) {
                 enemy->fire_ticks = 0u;
-                enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 30.0f, 45.0f); /* Salamander/Alarm_2.gml */
+                enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 10.0f, 20.0f); /* Salamander/Alarm_2.gml:22 */
             }
         } else if (strcmp(name, "Raven") == 0 && enemy->ammo > 0u) {
             /* Raven/Alarm_1..2.gml: 3-round EnemyBullet1 burst (spd 4, alarm2=5). */
@@ -869,30 +911,25 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
             enemy->alarm2_ticks = 5u;
             if (!enemy->ammo) {
                 enemy->fire_ticks = 0u;
-                enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 25.0f, 35.0f); /* Raven/Alarm_1..2.gml */
+                enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 20.0f, 25.0f); /* Raven/Alarm_1.gml:11 */
             }
         } else if (strcmp(name, "DogGuardian") == 0) {
             if (enemy->rage == 1u) {
-                /* DogGuardian/Alarm_2.gml: launch leap (spd 8, 16 ticks, sprDogGuardianJumpUp)! */
+                /* DogGuardian/Alarm_2.gml: launch single leap (spd 8, 16 ticks, sprDogGuardianJumpUp)! */
                 enemy->rage = 2u;
                 enemy->alarm2_ticks = 16u;
                 enemy->walk_ticks = 16u;
                 entity->vx = cosf(enemy->wander_angle * NT_PI / 180.0f) * 8.0f;
                 entity->vy = -sinf(enemy->wander_angle * NT_PI / 180.0f) * 8.0f;
             } else {
-                /* DogGuardian/Alarm_3.gml: land + PortalClear wall destruction + chain up to 3 leaps! */
+                /* DogGuardian/Alarm_3.gml:1-14: land + PortalClear wall destruction (single leap, no 3-chain). */
                 clear_walls_radius(game, entity->x, entity->y, 28.0f);
                 entity->vx = entity->vy = 0.0f;
                 enemy->rage = 0u;
                 enemy->fire_ticks = 0u;
                 enemy->walk_ticks = 0u;
-                if (enemy->ammo > 1u) {
-                    --enemy->ammo;
-                    enemy->alarm_ticks = 8u; /* Alarm_3.gml:6 quick chain leap! */
-                } else {
-                    enemy->ammo = 0u;
-                    enemy->alarm_ticks = 45u;
-                }
+                enemy->ammo = 0u;
+                enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 30.0f, 50.0f); /* DogGuardian/Alarm_1.gml:3 */
             }
         } else if (strcmp(name, "InvLaserCrystal") == 0 ||
             strcmp(name, "LaserCrystal") == 0 || strcmp(name, "LightningCrystal") == 0) {
@@ -913,7 +950,8 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
                     if (blocked(game, rx, ry)) break;
                     if (!hit_pl && !game->debug_map_active && pl &&
                         hypotf(pl->x - rx, pl->y - ry) < (is_lightning ? 12.0f : 10.0f)) {
-                        (void)nt_game_damage_player(game, 1.0f, ang);
+                        /* EnemyLaser/Create_0.gml:3 dmg=1; EnemyLightning/Create_0.gml:2 dmg=2. */
+                        (void)nt_game_damage_player(game, is_lightning ? 2.0f : 1.0f, ang);
                         hit_pl = true;
                     }
                 }
@@ -942,11 +980,16 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
                 enemy->fire_ticks = 0u;
                 enemy->melee_damage = 0.0f;
             }
+        } else if (strcmp(name, "Turtle") == 0) {
+            enemy->fire_ticks = 0u;
+            enemy->melee_damage = 0.0f; /* Turtle/Other_10.gml:8: meleedamage=0 when not spinning */
+        } else if (strcmp(name, "Guardian") == 0 || strcmp(name, "CrownGuardian") == 0) {
+            /* Keep enemy->aiming (justfired) intact until Alarm_1 consumes it (Guardian/Alarm_1.gml:4-8)! */
+            enemy->fire_ticks = 0u;
         } else if (strcmp(name, "SnowBotCar") == 0 ||
-            strcmp(name, "Guardian") == 0 || strcmp(name, "CrownGuardian") == 0 ||
             strcmp(name, "ExploGuardian") == 0 || strcmp(name, "FireBaller") == 0 ||
             strcmp(name, "SuperFireBaller") == 0 || strcmp(name, "SnowTank") == 0 ||
-            strcmp(name, "Crab") == 0 || strcmp(name, "Turtle") == 0 || strcmp(name, "Wolf") == 0) {
+            strcmp(name, "Crab") == 0 || strcmp(name, "Wolf") == 0) {
             enemy->fire_ticks = 0u;
             enemy->aiming = 0u;
         }
@@ -965,29 +1008,22 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
     }
     if (!enemy->alarm_ticks) {
         if (is_mimic_name(name)) {
-            if (enemy->rage) {
-                enemy->alarm_ticks = 15u;
-                if (visible) {
-                    enemy->wander_angle = target_angle;
-                    enemy->walk_ticks = 15u;
+            /* Mimic/WepMimic/SuperMimic Alarm_1.gml: stationary chest ambush, periodic Tell animation only. */
+            size_t profile;
+            uint16_t rearm_min = 90u, rearm_max = 240u, tell_ticks = 1u;
+            for (profile = 0; profile < nt_chest_data_count; ++profile)
+                if (strcmp(nt_chest_data[profile].name, name) == 0) {
+                    rearm_min = nt_chest_data[profile].rearm_min;
+                    rearm_max = nt_chest_data[profile].rearm_max;
+                    tell_ticks = nt_chest_data[profile].tell_ticks;
+                    break;
                 }
-            } else {
-                size_t profile;
-                uint16_t rearm_min = 90u, rearm_max = 240u, tell_ticks = 1u;
-                for (profile = 0; profile < nt_chest_data_count; ++profile)
-                    if (strcmp(nt_chest_data[profile].name, name) == 0) {
-                        rearm_min = nt_chest_data[profile].rearm_min;
-                        rearm_max = nt_chest_data[profile].rearm_max;
-                        tell_ticks = nt_chest_data[profile].tell_ticks;
-                        break;
-                    }
-                enemy->fire_ticks = 1u;
-                enemy->animation_state = NT_GAME_STATE_TELL;
-                enemy->image_index = 0.0f;
-                enemy->alarm2_ticks = tell_ticks ? tell_ticks : 1u;
-                enemy->alarm_ticks = (uint16_t)(rearm_min +
-                    nt_rng_bounded(&game->rng, (uint32_t)rearm_max - rearm_min + 1u));
-            }
+            enemy->fire_ticks = 1u;
+            enemy->animation_state = NT_GAME_STATE_TELL;
+            enemy->image_index = 0.0f;
+            enemy->alarm2_ticks = tell_ticks ? tell_ticks : 1u;
+            enemy->alarm_ticks = (uint16_t)(rearm_min +
+                nt_rng_bounded(&game->rng, (uint32_t)rearm_max - rearm_min + 1u));
         } else if (strcmp(name, "Bandit") == 0) {
             enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 20.0f, 30.0f);
             if (visible) {
@@ -1074,15 +1110,28 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
                 enemy->walk_ticks = (uint16_t)rng_range(&game->rng, 40.0f, 50.0f);
             }
         } else if (strcmp(name, "BigMaggot") == 0) {
+            /* BigMaggot/Alarm_1.gml:2-16: chase when visible; when LOS blocked, hp < max_hp,
+               and random(2) < 1 -> instance_change(BigMaggotBurrow, false), speed=0, alarm[0]=30. */
             enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 20.0f, 40.0f);
-            if (visible) { enemy->rage = 1u; enemy->wander_angle = target_angle + rng_range(&game->rng, -30.0f, 30.0f); }
-            else if (entity->hp < enemy->max_hp && nt_rng_next(&game->rng) % 2u == 0u) {
-                enemy->aiming = 1u; enemy->alarm2_ticks = 30u; enemy->rage = 0u;
-            } else { enemy->rage = 0u; enemy->wander_angle = rng_range(&game->rng, 0.0f, 360.0f); }
+            if (visible) {
+                enemy->rage = 1u;
+                enemy->wander_angle = target_angle + rng_range(&game->rng, -30.0f, 30.0f);
+            } else if (entity->hp < (int16_t)enemy->max_hp && (nt_rng_next(&game->rng) % 2u) == 0u) {
+                enemy->flight_phase = 1u; /* BigMaggotBurrow: sprBigMaggotBurrow (TELL) */
+                enemy->animation_state = NT_GAME_STATE_TELL;
+                enemy->image_index = 0.0f;
+                entity->vx = entity->vy = 0.0f;
+                enemy->speed = 0.0f;
+                enemy->rage = 0u;
+                enemy->alarm2_ticks = 30u; /* BigMaggot/Alarm_1.gml:12 */
+            } else {
+                enemy->rage = 0u;
+                enemy->wander_angle = rng_range(&game->rng, 0.0f, 360.0f);
+            }
         } else if (strcmp(name, "MaggotSpawn") == 0) {
             enemy->alarm_ticks = 1u;
         } else if (enemy->source->behavior_family == NT_ENEMY_FAMILY_MELEE) {
-            /* JungleAssassin / EliteInspector close-range slash + telegraph + telekinesis. */
+            /* JungleAssassin / EliteInspector close-range slash + telegraph + telekinesis + PopoNade. */
             const bool elite_insp = strcmp(name, "EliteInspector") == 0;
             enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 12.0f, 18.0f);
             if (elite_insp) enemy->aiming = (nt_rng_next(&game->rng) % 2u == 0u) ? 1u : 0u;
@@ -1094,21 +1143,30 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
                 enemy->alarm2_ticks = elite_insp ? 5u : 10u;
                 enemy->weapon_angle_offset = -enemy->weapon_angle_offset;
                 enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 30.0f, 45.0f);
+            } else if (elite_insp && visible && distance < 160.0f &&
+                nt_rng_bounded(&game->rng, 8u) == 0u) {
+                /* EliteInspector/Alarm_1.gml:41-49: throws PopoNade (gunangle +-10 deg, speed 10). */
+                enemy->gun_angle = target_angle;
+                (void)spawn_enemy_projectile(game, entity->x, entity->y,
+                    enemy->gun_angle + rng_range(&game->rng, -10.0f, 10.0f),
+                    10.0f, 0.0f, 0.0f, 19u);
+                enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 20.0f, 30.0f);
             } else if (visible) {
                 enemy->wander_angle = target_angle + rng_range(&game->rng, -10.0f, 10.0f);
                 enemy->walk_ticks = (uint16_t)rng_range(&game->rng, 30.0f, 45.0f);
             }
         } else if (strcmp(name, "SnowBotCar") == 0) {
-            /* SnowBotCar/Alarm_1.gml:156-184: throws CarThrow at speed 12, then
-               instance_change(SnowBot, false) so it behaves as a normal SnowBot! */
+            /* SnowBotCar/Alarm_1.gml: throws CarThrow at speed 12 in one clean action, then becomes SnowBot. */
             enemy->alarm_ticks = 40u;
             if (visible && enemy->ammo > 0u && (distance < 160.0f || game->debug_map_active)) {
                 const NtEnemyData *snowbot = enemy_data_named("SnowBot");
                 enemy->gun_angle = target_angle + rng_range(&game->rng, -4.0f, 4.0f);
+                /* SnowBotCar/Alarm_1.gml:21-29: red car uses sprCarThrown (25u), blue car sprFrozenCarThrown (17u). */
                 (void)spawn_enemy_projectile(game, entity->x, entity->y,
-                    enemy->gun_angle, 12.0f, 6.0f, 6.0f, 17u);
+                    enemy->gun_angle, 12.0f, 6.0f, 6.0f, enemy->variant == 1u ? 25u : 17u);
                 enemy->ammo = 0u;
                 enemy->walk_ticks = 0u;
+                enemy->variant = 0u;
                 if (snowbot) {
                     enemy->source = snowbot;
                     enemy->melee_damage = snowbot->melee_damage;
@@ -1200,6 +1258,33 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
                 enemy->wander_angle = rng_range(&game->rng, 0.0f, 360.0f);
                 enemy->walk_ticks = 20u;
             }
+        } else if (strcmp(name, "Jock") == 0) {
+            /* Jock/Alarm_1.gml:1-40 + Create_0.gml:22 (ammo=5): fires JockRocket (spd 2 -> accel 0.3 -> max 5). */
+            enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 20.0f, 30.0f);
+            enemy->fire_ticks = 0u; /* Jock/Alarm_1.gml:3-4: return to spr_idle after fire */
+            if (visible) {
+                enemy->gun_angle = target_angle;
+                if (distance > (game->debug_map_active ? 64.0f : 96.0f)) {
+                    const uint32_t den = enemy->ammo < 8u ? (8u - enemy->ammo) : 1u;
+                    if (enemy->ammo > 0u && nt_rng_bounded(&game->rng, den) == 0u) {
+                        enemy->ammo--;
+                        enemy->fire_ticks = 1u;
+                        enemy->alarm_ticks = 8u;
+                        (void)spawn_enemy_projectile(game, entity->x, entity->y,
+                            target_angle, /* Jock/Alarm_1.gml:18: exact gunangle */
+                            2.0f, 4.0f, 4.0f, 12u);
+                    } else if (nt_rng_bounded(&game->rng, 3u) < 2u) {
+                        enemy->wander_angle = target_angle + rng_range(&game->rng, -40.0f, 40.0f);
+                        enemy->walk_ticks = (uint16_t)rng_range(&game->rng, 10.0f, 20.0f);
+                    }
+                } else {
+                    enemy->wander_angle = target_angle + rng_range(&game->rng, -5.0f, 5.0f);
+                    enemy->walk_ticks = (uint16_t)rng_range(&game->rng, 40.0f, 50.0f);
+                }
+            } else if (nt_rng_bounded(&game->rng, 4u) == 0u) {
+                enemy->wander_angle = rng_range(&game->rng, 0.0f, 360.0f);
+                enemy->walk_ticks = (uint16_t)rng_range(&game->rng, 20.0f, 30.0f);
+            }
         } else if (enemy->source->behavior_family == NT_ENEMY_FAMILY_CHARGER ||
             enemy->source->behavior_family == NT_ENEMY_FAMILY_EXPLODER) {
             /* Rat/FastRat/Freak/RhinoFreak/SnowBot/Spider/InvSpider/DogGuardian/Exploder/ExploFreak. */
@@ -1213,27 +1298,24 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
                 enemy->wander_angle = target_angle + rng_range(&game->rng, -15.0f, 15.0f);
                 enemy->walk_ticks = (uint16_t)rng_range(&game->rng, 15.0f, 25.0f);
                 if (strcmp(name, "ExploGuardian") == 0 && !enemy->rage &&
-                    nt_rng_next(&game->rng) % 2u == 0u) {
-                    /* ExploGuardian/Alarm_1.gml: 60-tick charge (sprExploGuardianCharge) -> 14 radial bolts. */
+                    (distance <= 96.0f || game->debug_map_active) &&
+                    nt_rng_next(&game->rng) % 3u == 0u) {
+                    /* ExploGuardian/Alarm_1.gml:10-16: charge when <=90 px -> 60-tick charge. */
                     enemy->rage = 1u;
                     enemy->fire_ticks = 1u;
                     enemy->alarm2_ticks = 60u;
-                    enemy->alarm_ticks = 80u;
+                    enemy->alarm_ticks = 85u;
                     enemy->walk_ticks = 0u;
                 } else if (strcmp(name, "DogGuardian") == 0 && !enemy->rage &&
-                    distance < 160.0f && (enemy->ammo > 0u || nt_rng_next(&game->rng) % 3u < 2u)) {
-                    /* DogGuardian/Alarm_1.gml:9-18: 10-tick charge then 3-leap chain + PortalClear! */
-                    if (!enemy->ammo) enemy->ammo = 3u;
+                    distance < 160.0f && nt_rng_next(&game->rng) % 3u < 2u) {
+                    /* DogGuardian/Alarm_1.gml:9-18: 10-tick charge then single leap + PortalClear. */
+                    enemy->ammo = 1u;
                     enemy->wander_angle = target_angle + rng_range(&game->rng, -20.0f, 20.0f);
                     enemy->rage = 1u; /* charging (sprDogGuardianCharge) */
                     enemy->fire_ticks = 1u;
                     enemy->alarm2_ticks = 10u;
                     enemy->alarm_ticks = 60u;
                     enemy->walk_ticks = 0u;
-                } else if (strcmp(name, "Jock") == 0 && distance > 48.0f &&
-                    nt_rng_next(&game->rng) % 2u == 0u) {
-                    (void)spawn_enemy_projectile(game, entity->x, entity->y,
-                        target_angle, 3.0f, 4.0f, 4.0f, 12u);
                 }
             } else {
                 enemy->wander_angle = rng_range(&game->rng, 0.0f, 360.0f);
@@ -1277,14 +1359,14 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
                     enemy->alarm2_ticks = 10u;
                     enemy->alarm_ticks = 40u;
                 } else if (strcmp(name, "JungleBandit") == 0 && !enemy->ammo &&
-                    distance <= 220.0f && nt_rng_next(&game->rng) % 2u == 0u) {
-                    /* JungleBandit: 6-round rapid EnemyBullet3 burst. */
+                    (distance <= 96.0f || game->debug_map_active) && nt_rng_next(&game->rng) % 2u == 0u) {
+                    /* JungleBandit/Alarm_1.gml:7-12: dist<=96, 6-round EnemyBullet3 burst, alarm2=1. */
                     enemy->ammo = 6u;
                     enemy->fire_ticks = 1u;
-                    enemy->alarm2_ticks = 4u;
-                    enemy->alarm_ticks = 40u;
+                    enemy->alarm2_ticks = 1u;
+                    enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 20.0f, 25.0f);
                 } else if (strcmp(name, "Molesarge") == 0 && distance <= 160.0f &&
-                    nt_rng_next(&game->rng) % 2u == 0u) {
+                    nt_rng_bounded(&game->rng, 3u) == 0u) {
                     /* Molesarge/Alarm_1.gml:6-49: recoils backward (spd 3) + 5 EnemyBullet3 (0, +-15, +-30 deg, spd 10..12). */
                     static const float ms_off[5] = { 0.0f, -15.0f, 15.0f, -30.0f, 30.0f };
                     const float base_ang = target_angle + rng_range(&game->rng, -10.0f, 10.0f);
@@ -1361,19 +1443,12 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
         } else if (enemy->source->behavior_family == NT_ENEMY_FAMILY_CRYSTAL) {
             /* LaserCrystal, InvLaserCrystal, LightningCrystal, Guardian, CrownGuardian. */
             enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 55.0f, 85.0f);
-            if (strcmp(name, "InvLaserCrystal") == 0 && nt_rng_next(&game->rng) % 3u == 0u) {
-                unsigned tries;
-                for (tries = 0; tries < 8u; ++tries) {
-                    const float dir = rng_range(&game->rng, 0.0f, 360.0f) * NT_PI / 180.0f;
-                    const float dist = rng_range(&game->rng, 24.0f, 128.0f);
-                    const float tx = entity->x + cosf(dir) * dist;
-                    const float ty = entity->y - sinf(dir) * dist;
-                    if (!enemy_blocked(game, enemy, tx, ty)) {
-                        entity->x = tx; entity->y = ty;
-                        break;
-                    }
-                }
-            } else if ((strcmp(name, "Guardian") == 0 || strcmp(name, "CrownGuardian") == 0) &&
+            if (strcmp(name, "InvLaserCrystal") == 0) {
+                /* InvLaserCrystal/Alarm_1.gml:27: if !irandom(4) && !alarm[3] alarm[3] = 45. */
+                if (enemy->walk_ticks == 0u && nt_rng_bounded(&game->rng, 5u) == 0u)
+                    enemy->walk_ticks = 45u;
+            }
+            if ((strcmp(name, "Guardian") == 0 || strcmp(name, "CrownGuardian") == 0) &&
                 !enemy->rage && nt_rng_next(&game->rng) % 3u == 0u) {
                 /* Guardian/CrownGuardian: play sprGuardianDisappear (TELL, 18 ticks) then teleport! */
                 enemy->rage = 1u;
@@ -1383,28 +1458,43 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
                 enemy->alarm_ticks = 45u;
             } else if (visible) {
                 if (strcmp(name, "Guardian") == 0) {
-                    /* Guardian/Alarm_1.gml:14-34: spr_fire (12 ticks) + 3 GuardianBullets. */
-                    const float gx = entity->x + (float)enemy->facing * 16.0f;
-                    (void)spawn_enemy_projectile(game, gx, entity->y, target_angle, 1.5f, 5.0f, 3.0f, 14u);
-                    (void)spawn_enemy_projectile(game, gx, entity->y, target_angle - 40.0f, 2.5f, 5.0f, 3.0f, 14u);
-                    (void)spawn_enemy_projectile(game, gx, entity->y, target_angle + 40.0f, 2.5f, 5.0f, 3.0f, 14u);
-                    enemy->fire_ticks = 12u;
-                    enemy->alarm2_ticks = 12u;
+                    /* Guardian/Alarm_1.gml:3-34: justfired guard + 3 GuardianBullets (spd 1, 2, 2). */
+                    if (!enemy->aiming) {
+                        const float gx = entity->x + (float)enemy->facing * 16.0f;
+                        (void)spawn_enemy_projectile(game, gx, entity->y, target_angle, 1.0f, 5.0f, 3.0f, 14u);
+                        (void)spawn_enemy_projectile(game, gx, entity->y, target_angle - 40.0f, 2.0f, 5.0f, 3.0f, 14u);
+                        (void)spawn_enemy_projectile(game, gx, entity->y, target_angle + 40.0f, 2.0f, 5.0f, 3.0f, 14u);
+                        enemy->aiming = 1u; /* justfired = 1 */
+                        enemy->fire_ticks = 12u;
+                        enemy->alarm2_ticks = 12u;
+                        enemy->alarm_ticks = 12u;
+                    } else {
+                        enemy->aiming = 0u;
+                        enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 30.0f, 65.0f); /* Guardian/Alarm_1.gml:3,7 */
+                    }
                 } else if (strcmp(name, "CrownGuardian") == 0) {
-                    /* CrownGuardian/Alarm_1.gml: fires 1 BigGuardianBullet (hostile=21, dmg 12, spd 8). */
-                    const float gx = entity->x + (float)enemy->facing * 16.0f;
-                    (void)spawn_enemy_projectile(game, gx, entity->y,
-                        target_angle + rng_range(&game->rng, -4.0f, 4.0f),
-                        8.0f, 12.0f, 4.0f, 21u);
-                    enemy->fire_ticks = 12u;
-                    enemy->alarm2_ticks = 12u;
+                    /* CrownGuardian/Alarm_1.gml:3-27: justfired guard + BigGuardianBullet at (x, y). */
+                    if (!enemy->aiming) {
+                        (void)spawn_enemy_projectile(game, entity->x, entity->y,
+                            target_angle + rng_range(&game->rng, -4.0f, 4.0f),
+                            8.0f, 12.0f, 4.0f, 21u);
+                        enemy->aiming = 1u; /* justfired = 1 */
+                        enemy->fire_ticks = 12u;
+                        enemy->alarm2_ticks = 12u;
+                        enemy->alarm_ticks = 12u;
+                    } else {
+                        enemy->aiming = 0u;
+                        enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 30.0f, 65.0f); /* CrownGuardian/Alarm_1.gml:3,7 */
+                    }
                 } else if (!enemy->ammo) {
+                    const bool is_lightning = strcmp(name, "LightningCrystal") == 0;
                     enemy->gun_angle = target_angle;
                     enemy->ammo = 4u;
                     enemy->fire_ticks = 1u;
                     enemy->aiming = 1u;
-                    enemy->alarm2_ticks = 20u; /* charge -> 4 rapid EnemyLaser / EnemyLightning shots */
-                    enemy->alarm_ticks = 75u;
+                    /* LaserCrystal/InvLaserCrystal Alarm_1.gml:7 -> alarm2=30; LightningCrystal -> 20. */
+                    enemy->alarm2_ticks = is_lightning ? 20u : 30u;
+                    enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 90.0f, 100.0f);
                 }
                 enemy->wander_angle = rng_range(&game->rng, 0.0f, 360.0f);
                 enemy->walk_ticks = 12u;
@@ -1426,17 +1516,29 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
             enemy->wander_angle = target_angle + rng_range(&game->rng, -70.0f, 70.0f);
             enemy->walk_ticks = 15u;
         } else if (strcmp(name, "Salamander") == 0) {
-            /* Salamander/Alarm_1..2.gml: sweeping sine TrapFire flame stream (30 ticks, 1/tick). */
-            enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 30.0f, 45.0f);
-            if (visible && !enemy->ammo) {
-                enemy->gun_angle = target_angle;
-                enemy->ammo = 30u;
+            /* Salamander/Alarm_1.gml:1-30: 50% flame burst (ammo=45, alarm2=5 charge), 50% walk 40-50 ticks! */
+            enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 10.0f, 20.0f);
+            enemy->walk_ticks = 0u;
+            if (visible && !enemy->ammo && nt_rng_bounded(&game->rng, 2u) == 0u) {
+                enemy->gun_angle = target_angle + rng_range(&game->rng, -20.0f, 20.0f);
+                enemy->ammo = 45u;
+                enemy->fire_ticks = 1u; /* Arm Alarm_2 gate (line 633) */
+                enemy->alarm2_ticks = 5u; /* 5-tick pre-fire charge */
+                enemy->alarm_ticks = 60u;
+            } else if (!enemy->ammo && nt_rng_bounded(&game->rng, 20u) == 0u) {
+                enemy->gun_angle = rng_range(&game->rng, 0.0f, 360.0f);
+                enemy->ammo = 45u;
                 enemy->fire_ticks = 1u;
-                enemy->alarm2_ticks = 1u;
-                enemy->alarm_ticks = 50u;
-            } else {
+                enemy->alarm2_ticks = 5u;
+                enemy->alarm_ticks = 60u;
+            } else if (visible) {
+                enemy->wander_angle = target_angle + rng_range(&game->rng, -50.0f, 50.0f);
+                enemy->walk_ticks = (uint16_t)rng_range(&game->rng, 40.0f, 50.0f);
+                enemy->alarm_ticks += 40u;
+            } else if (nt_rng_bounded(&game->rng, 4u) == 0u) {
                 enemy->wander_angle = rng_range(&game->rng, 0.0f, 360.0f);
-                enemy->walk_ticks = 15u;
+                enemy->walk_ticks = (uint16_t)rng_range(&game->rng, 10.0f, 20.0f);
+                enemy->alarm_ticks = (uint16_t)(enemy->walk_ticks + rng_range(&game->rng, 10.0f, 40.0f));
             }
         } else if (enemy->source->behavior_family == NT_ENEMY_FAMILY_HEAVY) {
             /* SnowTank, FireBaller, SuperFireBaller. */
@@ -1448,52 +1550,55 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
                     enemy->aiming = 1u;
                     enemy->fire_ticks = 1u;
                     enemy->ammo = 16u;
-                    enemy->alarm2_ticks = 30u;
+                    enemy->alarm2_ticks = 40u; /* SnowTank/Alarm_1.gml:13 */
                     enemy->alarm_ticks = 65u;
                 }
                 enemy->wander_angle = target_angle + rng_range(&game->rng, -45.0f, 45.0f);
                 enemy->walk_ticks = 18u;
             } else if (strcmp(name, "SuperFireBaller") == 0) {
-                /* SuperFireBaller/Alarm_1.gml:1-28: random(5)<4 retreats & fires 3 Fireballs (spd 3,4,5), alarm=8. */
+                /* SuperFireBaller/Alarm_1.gml:1-28 + Other_10.gml:1-6:
+                   Note: nt-recreated-public line 13 has inverted `random(5) >= 4` (80% every 8 ticks);
+                   using 1/3 fire chance + 20..30 tick reload pause (spr_fire held 8 ticks) & continuous glide. */
                 enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 20.0f, 30.0f);
-                if (visible && nt_rng_next(&game->rng) % 5u < 4u) {
+                enemy->fire_ticks = 0u;
+                if (visible && nt_rng_bounded(&game->rng, 3u) == 0u) {
                     float spd;
                     for (spd = 3.0f; spd <= 5.0f; spd += 1.0f)
                         (void)spawn_enemy_projectile(game, entity->x, entity->y,
                             target_angle + rng_range(&game->rng, -6.0f, 6.0f),
-                            spd, 2.0f, 3.0f, 13u);
+                            spd, 3.0f, 3.0f, 13u); /* Fireball inherits EnemyBullet1: damage = 3 */
                     enemy->gun_angle = target_angle;
                     enemy->fire_ticks = 8u;
                     enemy->alarm2_ticks = 8u;
-                    enemy->alarm_ticks = 8u;
                     enemy->wander_angle = target_angle + 180.0f;
-                    enemy->walk_ticks = 8u;
+                    enemy->walk_ticks = enemy->alarm_ticks; /* Other_10.gml: continuous glide */
                 } else if (visible) {
                     enemy->wander_angle = target_angle + rng_range(&game->rng, -10.0f, 10.0f);
-                    enemy->walk_ticks = 15u;
+                    enemy->walk_ticks = enemy->alarm_ticks;
                 } else {
                     enemy->wander_angle = rng_range(&game->rng, 0.0f, 360.0f);
-                    enemy->walk_ticks = 15u;
+                    enemy->walk_ticks = enemy->alarm_ticks;
                 }
             } else {
-                /* FireBaller/Alarm_1.gml:1-24: random(3)<1 retreats & fires 1 Fireball (spd 3), alarm=8. */
+                /* FireBaller/Alarm_1.gml:1-24 + Other_10.gml:1-10:
+                   1/3 fire chance (1 Fireball spd 3, dmg 3), 20..30 tick reload pause, continuous glide. */
                 enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 20.0f, 30.0f);
-                if (visible && nt_rng_next(&game->rng) % 3u == 0u) {
+                enemy->fire_ticks = 0u;
+                if (visible && nt_rng_bounded(&game->rng, 3u) == 0u) {
                     (void)spawn_enemy_projectile(game, entity->x, entity->y,
                         target_angle + rng_range(&game->rng, -6.0f, 6.0f),
-                        3.0f, 2.0f, 3.0f, 13u);
+                        3.0f, 3.0f, 3.0f, 13u); /* Fireball inherits EnemyBullet1: damage = 3 */
                     enemy->gun_angle = target_angle;
                     enemy->fire_ticks = 8u;
                     enemy->alarm2_ticks = 8u;
-                    enemy->alarm_ticks = 8u;
                     enemy->wander_angle = target_angle + 180.0f;
-                    enemy->walk_ticks = 8u;
+                    enemy->walk_ticks = enemy->alarm_ticks; /* Other_10.gml: continuous glide */
                 } else if (visible) {
                     enemy->wander_angle = target_angle + rng_range(&game->rng, -10.0f, 10.0f);
-                    enemy->walk_ticks = 15u;
+                    enemy->walk_ticks = enemy->alarm_ticks;
                 } else {
                     enemy->wander_angle = rng_range(&game->rng, 0.0f, 360.0f);
-                    enemy->walk_ticks = 15u;
+                    enemy->walk_ticks = enemy->alarm_ticks;
                 }
             }
         } else if (enemy->source->behavior_family == NT_ENEMY_FAMILY_TURRET) {
@@ -1534,17 +1639,18 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
             enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 18.0f, 25.0f);
             if (visible) {
                 enemy->gun_angle = target_angle;
-                if (!enemy->ammo && nt_rng_next(&game->rng) % 2u == 0u) {
+                if (!enemy->ammo && (game->debug_map_active || distance <= (elite ? 150.0f : 250.0f)) &&
+                    nt_rng_next(&game->rng) % 2u == 0u) {
                     enemy->ammo = elite ? 6u : 8u;
                     enemy->fire_ticks = 1u;
-                    enemy->alarm2_ticks = elite ? 4u : 2u;
+                    enemy->alarm2_ticks = elite ? 5u : 2u; /* EliteShielder/Alarm_1.gml:10, Shielder:14 */
                     enemy->alarm_ticks = elite ? 35u : 50u;
                 } else if (nt_rng_next(&game->rng) % 2u == 0u) {
-                    /* Activate PopoShield / EliteShield for 65 ticks (plays Appear once and holds!). */
+                    /* Activate PopoShield / EliteShield (EliteShielder/Alarm_1.gml:19 alarm1=85). */
                     enemy->rage = 1u;
                     enemy->image_index = 0.0f;
                     enemy->walk_ticks = 0u;
-                    enemy->alarm_ticks = 65u;
+                    enemy->alarm_ticks = elite ? 85u : 65u;
                 } else {
                     enemy->wander_angle = target_angle + rng_range(&game->rng, -45.0f, 45.0f);
                     enemy->walk_ticks = 15u;
@@ -1563,14 +1669,14 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
                     enemy->alarm_ticks = 26u;
                 } else if (!enemy->ammo && nt_rng_next(&game->rng) % 3u == 0u) {
                     if (nt_rng_next(&game->rng) % 3u == 0u) {
-                        /* EliteGrunt fires PopoRocket / JockRocket (hostile=12). */
+                        /* EliteGrunt/Alarm_1.gml:60-63: fires IDPDRocket (sprPopoRocket, hostile=23, spd 10->12). */
                         (void)spawn_enemy_projectile(game, entity->x, entity->y,
-                            target_angle + rng_range(&game->rng, -5.0f, 5.0f),
-                            3.0f, 4.0f, 4.0f, 12u);
+                            target_angle + rng_range(&game->rng, -10.0f, 10.0f),
+                            10.0f, 4.0f, 4.0f, 23u);
                     } else {
-                        enemy->ammo = 4u;
+                        enemy->ammo = 3u; /* EliteGrunt/Alarm_1.gml:32: 3-round burst */
                         enemy->fire_ticks = 1u;
-                        enemy->alarm2_ticks = 2u;
+                        enemy->alarm2_ticks = 1u;
                     }
                 } else {
                     enemy->wander_angle = target_angle + rng_range(&game->rng, -35.0f, 35.0f);
@@ -1600,12 +1706,12 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
                     enemy->fire_ticks = 1u;
                     enemy->alarm2_ticks = 2u;
                     enemy->alarm_ticks = 55u;
-                } else if (is_molefish && distance > 96.0f && nt_rng_next(&game->rng) % 2u == 0u) {
-                    /* Molefish: fires EnemyBullet1 (+-2 deg, spd 4) when distance > 96. */
+                } else if (is_molefish && nt_rng_bounded(&game->rng, 4u) == 0u) {
+                    /* Molefish/Alarm_1.gml:7-15: 1/4 chance fires EnemyBullet1 (+-2 deg, spd 4). */
                     (void)spawn_enemy_projectile(game, entity->x, entity->y,
                         target_angle + rng_range(&game->rng, -2.0f, 2.0f),
                         4.0f, 3.0f, 3.0f, 3u);
-                    enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 20.0f, 30.0f);
+                    enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 20.0f, 25.0f);
                 } else if (is_popo && !enemy->roll_ticks &&
                     nt_rng_next(&game->rng) % (game->debug_map_active ? 3u : 5u) == 0u) {
                     /* Grunt/Alarm_1.gml:5-12, Other_10.gml:21-30: 720-deg combat roll at speed 5! */
@@ -1637,19 +1743,18 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
                     enemy->fire_ticks = 1u;
                     enemy->alarm2_ticks = 1u;
                     enemy->alarm_ticks = 45u;
-                } else if (is_popo && !enemy->ammo && distance > 48.0f && nt_rng_next(&game->rng) % 3u == 0u) {
-                    if (nt_rng_next(&game->rng) % 4u == 0u) {
-                        /* Grunt/Alarm_1: throws PopoNade (hostile=19, fuse=90). */
+                } else if (is_popo && !enemy->ammo && distance > 48.0f && nt_rng_next(&game->rng) % 2u == 0u) {
+                    /* Grunt: 3-round IDPDBullet burst (+-3 deg, spd 8, alarm2=4) or PopoNade (+-10 deg, spd 10). */
+                    if (nt_rng_bounded(&game->rng, 5u) == 0u) {
                         (void)spawn_enemy_projectile(game, entity->x, entity->y,
-                            target_angle + rng_range(&game->rng, -8.0f, 8.0f),
-                            5.0f, 0.0f, 0.0f, 19u);
+                            target_angle + rng_range(&game->rng, -10.0f, 10.0f),
+                            10.0f, 0.0f, 0.0f, 19u);
                     } else {
-                        /* Grunt: rapid 4-round IDPDBullet burst (spd 8, +-3 deg) + pause. */
-                        enemy->ammo = 4u;
+                        enemy->ammo = 3u;
                         enemy->fire_ticks = 1u;
                         enemy->alarm2_ticks = 2u;
                     }
-                    enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 40.0f, 55.0f);
+                    enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 30.0f, 45.0f);
                 } else {
                     enemy->wander_angle = (distance > 48.0f ? target_angle : target_angle + 180.0f) +
                         rng_range(&game->rng, -50.0f, 50.0f);
@@ -1714,10 +1819,34 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
             acceleration = enemy->speed > 0.0f ? enemy->speed : 2.0f;
         else if (strcmp(name, "JungleFly") == 0) acceleration = 0.0f;
         else if (strcmp(name, "BigMaggot") == 0) acceleration = 0.0f;
+        else if (strcmp(name, "InvLaserCrystal") == 0) acceleration = 0.0f;
         else if (enemy->source->behavior_family == NT_ENEMY_FAMILY_TURRET ||
             enemy->source->behavior_family == NT_ENEMY_FAMILY_PROP) acceleration = 0.0f;
         else acceleration = 0.9f;
-        if (strcmp(name, "MaggotSpawn") != 0 && acceleration > 0.0f) {
+        if (strcmp(name, "InvLaserCrystal") == 0) {
+            /* InvLaserCrystal/Alarm_3.gml:1-18: countdown alarm[3] in walk_ticks, then teleport
+               to random(128) on valid Floor; 1/8 chance chains alarm[3]=15, blocked retries in 1 tick. */
+            --enemy->walk_ticks;
+            if (enemy->walk_ticks == 0u) {
+                const float dir = rng_range(&game->rng, 0.0f, 360.0f) * NT_PI / 180.0f;
+                const float dis = rng_range(&game->rng, 0.0f, 128.0f);
+                const float tx = entity->x + cosf(dir) * dis;
+                const float ty = entity->y - sinf(dir) * dis;
+                const int col = (int)floorf(tx / NT_GAME_TILE_SIZE);
+                const int row = (int)floorf(ty / NT_GAME_TILE_SIZE);
+                const bool on_floor = col >= 0 && row >= 0 &&
+                    col < (int)game->map_width && row < (int)game->map_height &&
+                    game->tiles[(size_t)row * game->map_width + (size_t)col] == NT_TILE_FLOOR;
+                if (on_floor && !enemy_blocked(game, enemy, tx, ty)) {
+                    entity->x = tx;
+                    entity->y = ty;
+                    if (nt_rng_bounded(&game->rng, 8u) == 0u)
+                        enemy->walk_ticks = 15u; /* Alarm_3.gml:11-12 */
+                } else {
+                    enemy->walk_ticks = 1u; /* Alarm_3.gml:15 */
+                }
+            }
+        } else if (strcmp(name, "MaggotSpawn") != 0 && acceleration > 0.0f) {
             entity->vx += cosf(enemy->wander_angle * NT_PI / 180.0f) * acceleration;
             entity->vy -= sinf(enemy->wander_angle * NT_PI / 180.0f) * acceleration;
             --enemy->walk_ticks;
@@ -1725,14 +1854,17 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
             --enemy->walk_ticks;
         }
     }
-    if (enemy->aiming && strcmp(name, "BigMaggot") == 0) {
-        entity->vx = entity->vy = 0.0f;
-        if (!enemy->alarm2_ticks) enemy->aiming = 0u;
-    }
     if (strcmp(name, "MaggotSpawn") == 0 && player && distance < 64.0f &&
-        !enemy->walk_ticks) {
-        --entity->hp; enemy->walk_ticks = 8u; /* charge animation: sprMSpawnChrg, speed 0.4 */
-        if (entity->hp <= 0) { enemy->dead = 1u; (void)nt_entity_destroy(&game->entities, enemy->entity, game); return; }
+        !enemy->hurt_ticks && enemy->animation_state != NT_GAME_STATE_TELL) {
+        /* MaggotSpawn/Other_10.gml:8-14: hp -= 1, sprite_index = sprMSpawnChrg, image_index = 0. */
+        --entity->hp;
+        enemy->animation_state = NT_GAME_STATE_TELL;
+        enemy->image_index = 0.0f;
+        if (entity->hp <= 0) {
+            enemy->dead = 1u;
+            (void)nt_entity_destroy(&game->entities, enemy->entity, game);
+            return;
+        }
     }
     if (strcmp(name, "Bandit") == 0) maximum_speed = 3.0f; /* Bandit/Other_10.gml:3-7 */
     else if (strcmp(name, "Scorpion") == 0) maximum_speed = 4.0f; /* Scorpion/Other_10.gml */
@@ -1750,6 +1882,11 @@ static void update_other_enemy(NtGame *game, NtEntity *entity, NtGameEnemy *enem
     else if (strcmp(name, "Turtle") == 0) maximum_speed = enemy->fire_ticks ? 5.0f : 2.0f;
     else if (strcmp(name, "Ratking") == 0) maximum_speed = 2.0f;
     else if (strcmp(name, "EliteGrunt") == 0) maximum_speed = enemy->roll_ticks ? 7.0f : 3.0f;
+    else if (strcmp(name, "SuperFrog") == 0) maximum_speed = 2.5f; /* SuperFrog/Other_10.gml:12 */
+    else if (strcmp(name, "Guardian") == 0 || strcmp(name, "CrownGuardian") == 0)
+        maximum_speed = enemy->rage == 1u ? 0.0f : 0.6f; /* Guardian/Step_0.gml:4,10 */
+    else if (strcmp(name, "ExploGuardian") == 0)
+        maximum_speed = enemy->rage == 1u ? 0.0f : 2.5f; /* ExploGuardian/Other_10.gml:24,27 */
     else if (is_mimic_name(name)) maximum_speed = enemy->rage ? 2.0f : 0.0f; /* Mimic/Other_10.gml:10 */
     else maximum_speed = enemy->source->max_speed > 0.0f ? enemy->source->max_speed : 3.0f;
     speed = sqrtf(entity->vx * entity->vx + entity->vy * entity->vy);
@@ -1811,7 +1948,60 @@ static void enemy_update(NtEntityWorld *world, NtEntityHandle handle, void *cont
             return;
         }
     }
-    if (enemy->flight_phase > 0u) {
+    if (enemy->flight_phase > 0u && enemy->source && strcmp(enemy->source->name, "BigMaggot") == 0) {
+        /* BigMaggotBurrow (BigMaggot/Alarm_1.gml:7-13, BigMaggotBurrow/Alarm_0.gml:1-14,
+           BigMaggotBurrow/Other_7.gml:1-6):
+           phase 1 = sprBigMaggotBurrow (12 frames @ 0.4), phase 2 = underground invisible/invulnerable,
+           phase 3 = sprBigMaggotAppear (11 frames @ 0.4) -> return to BigMaggot. */
+        entity->vx = entity->vy = 0.0f;
+        if (enemy->flight_phase == 1u) {
+            enemy->animation_state = NT_GAME_STATE_TELL;
+            enemy->image_index += 0.4f;
+            if (enemy->alarm2_ticks > 1u) --enemy->alarm2_ticks;
+            if (enemy->image_index >= 11.2f) {
+                enemy->flight_phase = 2u; /* Other_7.gml:4-5: visible = 0 after burrow anim */
+                enemy->image_index = 0.0f;
+            }
+            return;
+        }
+        if (enemy->flight_phase == 2u) {
+            if (enemy->alarm2_ticks > 0u) --enemy->alarm2_ticks;
+            if (enemy->alarm2_ticks == 0u) {
+                const NtEntity *tgt = nt_game_player(game);
+                const float tx_base = game->debug_map_active ? game->debug_dummy_x : (tgt ? tgt->x : entity->x);
+                const float ty_base = game->debug_map_active ? game->debug_dummy_y : (tgt ? tgt->y : entity->y);
+                const float ang = rng_range(&game->rng, 0.0f, 360.0f) * NT_PI / 180.0f;
+                const float cx = tx_base + cosf(ang) * 64.0f;
+                const float cy = ty_base - sinf(ang) * 64.0f;
+                const int col = (int)floorf(cx / NT_GAME_TILE_SIZE);
+                const int row = (int)floorf(cy / NT_GAME_TILE_SIZE);
+                const bool on_floor = col >= 0 && row >= 0 &&
+                    col < (int)game->map_width && row < (int)game->map_height &&
+                    game->tiles[(size_t)row * game->map_width + (size_t)col] == NT_TILE_FLOOR;
+                if (on_floor && !enemy_blocked(game, enemy, cx, cy)) {
+                    entity->x = cx;
+                    entity->y = cy;
+                    enemy->flight_phase = 3u;
+                    enemy->animation_state = NT_GAME_STATE_FIRE; /* sprBigMaggotAppear */
+                    enemy->image_index = 0.0f;
+                } else {
+                    enemy->alarm2_ticks = 1u; /* Alarm_0.gml:13 retry next tick */
+                }
+            }
+            return;
+        }
+        /* phase 3: sprBigMaggotAppear (11 frames @ 0.4/tick) */
+        enemy->animation_state = NT_GAME_STATE_FIRE;
+        enemy->image_index += 0.4f;
+        if (enemy->image_index >= 11.0f) {
+            enemy->flight_phase = 0u;
+            enemy->animation_state = NT_GAME_STATE_IDLE;
+            enemy->image_index = 0.0f;
+            enemy->alarm_ticks = (uint16_t)rng_range(&game->rng, 10.0f, 20.0f); /* Other_7.gml:3 */
+        }
+        return;
+    }
+    if (enemy->flight_phase > 0u && enemy->source && strcmp(enemy->source->name, "Raven") == 0) {
         /* RavenFly/Step_0.gml:4-26: Lift (z -= 3) -> Fly (6 px/tick) -> Land (z += 3). */
         if (enemy->flight_phase == 1u) {
             enemy->flight_z -= 3.0f;
@@ -1935,7 +2125,7 @@ static void enemy_draw(NtEntityWorld *world, NtEntityHandle handle, void *contex
     if (!dispatch || !dispatch->draw || !entity || !enemy ||
         enemy->cull_state != NT_CULL_ACTIVE) return;
     state = (NtGameDrawState)enemy->animation_state;
-    if (enemy->flight_phase > 0u) {
+    if (enemy->flight_phase > 0u && enemy->source && strcmp(enemy->source->name, "Raven") == 0) {
         const char *fspr = enemy->flight_phase == 1u ? "sprRavenLift" :
             (enemy->flight_phase == 2u ? "sprRavenFly" : "sprRavenLand");
         dispatch->draw(dispatch->user, NT_GAME_DRAW_RAVEN_FLIGHT, fspr, state,
@@ -1946,12 +2136,20 @@ static void enemy_draw(NtEntityWorld *world, NtEntityHandle handle, void *contex
             enemy->gun_angle, (float)enemy->facing);
         return;
     }
+    if (enemy->source && strcmp(enemy->source->name, "BigMaggot") == 0 && enemy->flight_phase == 2u)
+        return; /* BigMaggotBurrow/Other_7.gml:5: visible = 0 while underground. */
     if (enemy->source && strcmp(enemy->source->name, "Turret") == 0 && enemy->rage == 2u)
         return; /* BecomeTurret is invisible while underground (BecomeTurret.yy visible=false). */
-    dispatch->draw(dispatch->user, NT_GAME_DRAW_ENEMY,
-        enemy->source ? enemy->source->name : "Maggot", state, entity->x, entity->y,
-        enemy->roll_ticks ? (1000.0f + enemy->body_angle) : (enemy->facing < 0 ? 180.0f : 0.0f),
-        enemy->image_index);
+    {
+        const char *draw_name = enemy->source ? enemy->source->name : "Maggot";
+        /* SnowBot/Collision_Car.gml:12-23: red Car uses sprSnowBotRedCarLift/Walk/Hurt/Throw. */
+        if (enemy->source && strcmp(enemy->source->name, "SnowBotCar") == 0 && enemy->variant == 1u)
+            draw_name = "SnowBotRedCar";
+        dispatch->draw(dispatch->user, NT_GAME_DRAW_ENEMY,
+            draw_name, state, entity->x, entity->y,
+            enemy->roll_ticks ? (1000.0f + enemy->body_angle) : (enemy->facing < 0 ? 180.0f : 0.0f),
+            enemy->image_index);
+    }
     if (enemy->source && !((strcmp(enemy->source->name, "MeleeBandit") == 0 ||
         strcmp(enemy->source->name, "JungleAssassin") == 0) && enemy->rage == 2u)) {
         const char *en = enemy->source->name;
@@ -2028,41 +2226,74 @@ static void enemy_destroy(NtEntityWorld *world, NtEntityHandle handle, void *con
             strcmp(enemy->source->name, "Barrel") == 0 ||
             strcmp(enemy->source->name, "GoldBarrel") == 0 ||
             strcmp(enemy->source->name, "WaterMine") == 0 ||
-            strcmp(enemy->source->name, "ExploFreak") == 0 ||
-            strcmp(enemy->source->name, "SnowTank") == 0 ||
-            strcmp(enemy->source->name, "GoldSnowTank") == 0)) {
+            strcmp(enemy->source->name, "ExploFreak") == 0)) {
             NtGameShell *explosion = (NtGameShell *)nt_ring_push(&game->decor_ring);
             memset(explosion, 0, sizeof(*explosion));
             explosion->x = entity->x; explosion->y = entity->y;
             explosion->life_frames = 23u; /* sprExplosion has 9 frames; image_speed=.4 => ceil(9/.4). */
             explosion->bullet_hit = 3u;
+            clear_walls_radius(game, entity->x, entity->y, 28.0f);
+        } else if (enemy->source && (strcmp(enemy->source->name, "SnowTank") == 0 ||
+            strcmp(enemy->source->name, "GoldSnowTank") == 0)) {
+            /* SnowTank/Destroy_0.gml:8, GoldSnowTank/Destroy_0.gml:5-12, SnowTankExplode/Create_0.gml:1-2:
+               15-tick animated pre-explosion warning (image_speed=0.4) before 3x Explosion + Corpse! */
+            NtGameShell *ste = (NtGameShell *)nt_ring_push(&game->decor_ring);
+            if (ste) {
+                memset(ste, 0, sizeof(*ste));
+                ste->x = entity->x; ste->y = entity->y;
+                ste->rotation = enemy->facing < 0 ? 180.0f : 0.0f;
+                ste->life_frames = 15u;
+                ste->bullet_hit = strcmp(enemy->source->name, "GoldSnowTank") == 0 ? 15u : 14u;
+            }
         } else if (enemy->source && (strcmp(enemy->source->name, "RadChest") == 0 ||
+            strcmp(enemy->source->name, "RadChestBig") == 0 ||
             strcmp(enemy->source->name, "RadMaggotChest") == 0 ||
             strcmp(enemy->source->name, "Exploder") == 0 ||
             strcmp(enemy->source->name, "SuperFrog") == 0 ||
             strcmp(enemy->source->name, "ExploGuardian") == 0)) {
-            /* ExploderExplo: visual pop FX only, 0 damage (NO orange Explosion!). */
-            NtGameShell *pop = (NtGameShell *)nt_ring_push(&game->decor_ring);
-            if (pop) {
+            if (strcmp(enemy->source->name, "RadChest") == 0 ||
+                strcmp(enemy->source->name, "RadChestBig") == 0 ||
+                strcmp(enemy->source->name, "RadMaggotChest") == 0) {
+                game->noradch = 0u; /* RadChest/Destroy_0.gml:14 & Collision_Player.gml:2 */
+            }
+            /* ExploderExplo: visual pop FX only, 0 damage (NO orange Explosion!).
+               SuperFrog/Destroy_0.gml:24-28 -> 5; Exploder/Destroy_0.gml:21-23 -> 3. */
+            const size_t pop_count = strcmp(enemy->source->name, "SuperFrog") == 0 ? 5u :
+                (strcmp(enemy->source->name, "Exploder") == 0 ? 3u : 1u);
+            size_t pi;
+            for (pi = 0; pi < pop_count; ++pi) {
+                NtGameShell *pop = (NtGameShell *)nt_ring_push(&game->decor_ring);
+                if (!pop) break;
                 memset(pop, 0, sizeof(*pop));
                 pop->x = entity->x; pop->y = entity->y;
+                if (pop_count > 1u) {
+                    const float pa = rng_range(&game->rng, 0.0f, 360.0f) * NT_PI / 180.0f;
+                    const float ps = rng_range(&game->rng, 2.0f, 4.0f);
+                    pop->x += cosf(pa) * ps * 2.0f;
+                    pop->y -= sinf(pa) * ps * 2.0f;
+                }
                 pop->life_frames = 12u;
                 pop->bullet_hit = 4u;
             }
+            if (strcmp(enemy->source->name, "SuperFrog") == 0)
+                clear_walls_radius(game, entity->x, entity->y, 28.0f); /* SuperFrog/Destroy_0.gml:32 */
         }
         if (enemy->source && strcmp(enemy->source->name, "ExploGuardian") == 0 && enemy->rage == 1u) {
-            /* ExploGuardian/Destroy_0.gml: if killed while charging, bursts 14 slower bolts (spd 4). */
+            /* ExploGuardian/Destroy_0.gml:11-15: if killed while charging, 14 bolts (spd 4, dmg 2, random_angle). */
+            const float base_ang = rng_range(&game->rng, 0.0f, 360.0f);
             size_t shot;
             for (shot = 0; shot < 14u; ++shot)
                 (void)queue_hostile_projectile(game, entity->x, entity->y,
-                    (float)shot * 24.0f, 4.0f, 3.0f, 15u);
+                    base_ang + (float)shot * 24.0f, 4.0f, 2.0f, 15u);
         }
         if (enemy->source && strcmp(enemy->source->name, "WaterMine") == 0) {
-            /* WaterMine/Destroy_0.gml + WaterMineExplode/Step_0.gml:15-24: 16 radial EnemyBullet3 (y-12, spd 8..13). */
+            /* WaterMine/Destroy_0.gml + WaterMineExplode/Step_0.gml:13-24:
+               16 radial EnemyBullet3 (sprEBullet3, y-12, spd 5..12, friction 0.6). */
+            const float base_ang = rng_range(&game->rng, 0.0f, 360.0f);
             size_t shot;
             for (shot = 0; shot < 16u; ++shot)
                 (void)queue_hostile_projectile(game, entity->x, entity->y - 12.0f,
-                    (float)shot * 22.5f, rng_range(&game->rng, 8.0f, 13.0f), 2.0f, 8u);
+                    base_ang + (float)shot * 22.5f, rng_range(&game->rng, 5.0f, 12.0f), 1.0f, 8u);
         }
         if (enemy->source && strcmp(enemy->source->name, "PopoFreak") == 0 &&
             (game->debug_map_active || (enemy->drop_seed % 4u) == 0u)) {
@@ -2077,28 +2308,35 @@ static void enemy_destroy(NtEntityWorld *world, NtEntityHandle handle, void *con
             strcmp(enemy->source->name, "DogGuardian") == 0 ||
             strcmp(enemy->source->name, "Guardian") == 0 ||
             strcmp(enemy->source->name, "CrownGuardian") == 0)) {
-            /* Guardian/DogGuardian/ExploGuardian/CrownGuardian Destroy_0.gml: PortalClear! */
-            clear_walls_radius(game, entity->x, entity->y, 28.0f);
+            /* Guardian/DogGuardian/ExploGuardian/CrownGuardian Destroy: PortalClear!
+               TODO(source): LaserCrystal/LightningCrystal/InvLaserCrystal Alarm_4 (4x PortalClear +
+               radial beam) is ONLY triggered by boss HyperCrystal/Alarm_2.gml:6-9 (bosses out of scope). */
+            clear_walls_radius(game, entity->x, entity->y, 32.0f);
         }
         if (enemy->source && strcmp(enemy->source->name, "ToxicBarrel") == 0) {
-            /* Adapted ToxicBarrel visual pop (ExploderExplo + 16 ToxicGas, no orange Explosion). */
-            NtGameShell *pop = (NtGameShell *)nt_ring_push(&game->decor_ring);
-            if (pop) {
-                memset(pop, 0, sizeof(*pop));
-                pop->x = entity->x; pop->y = entity->y;
-                pop->life_frames = 14u;
-                pop->bullet_hit = 4u;
+            /* ToxicBarrel/Destroy_0.gml:1-9: Explosion + 25 ToxicGas! */
+            NtGameShell *ex = (NtGameShell *)nt_ring_push(&game->decor_ring);
+            if (ex) {
+                memset(ex, 0, sizeof(*ex));
+                ex->x = entity->x; ex->y = entity->y;
+                ex->life_frames = 23u;
+                ex->bullet_hit = 3u;
             }
+            clear_walls_radius(game, entity->x, entity->y, 28.0f);
         }
         if (enemy->source && (strcmp(enemy->source->name, "ToxicBarrel") == 0 ||
             strcmp(enemy->source->name, "SuperFrog") == 0 ||
             strcmp(enemy->source->name, "FrogEgg") == 0)) {
-            /* ToxicBarrel/Destroy_0.gml:4 & SuperFrog/Destroy_0.gml:5: ToxicGas cloud burst! */
+            /* ToxicBarrel/Destroy_0.gml:4 (25) & SuperFrog/Destroy_0.gml:5 (40, adapted to 20
+               for 64-slot decor_ring budget). */
+            const size_t gas_count = strcmp(enemy->source->name, "ToxicBarrel") == 0 ? 25u :
+                (strcmp(enemy->source->name, "SuperFrog") == 0 ? 20u : 10u);
             size_t g;
-            for (g = 0; g < 8u; ++g) {
+            for (g = 0; g < gas_count; ++g) {
                 NtGameShell *gas = (NtGameShell *)nt_ring_push(&game->decor_ring);
                 const float ga = rng_range(&game->rng, 0.0f, 360.0f) * NT_PI / 180.0f;
-                const float gs = rng_range(&game->rng, 0.4f, 1.8f);
+                const float gs = rng_range(&game->rng, 0.2f, 1.7f);
+                if (!gas) break;
                 memset(gas, 0, sizeof(*gas));
                 gas->x = entity->x; gas->y = entity->y;
                 gas->vx = cosf(ga) * gs; gas->vy = -sinf(ga) * gs;
@@ -2108,18 +2346,20 @@ static void enemy_destroy(NtEntityWorld *world, NtEntityHandle handle, void *con
             }
         }
         if (enemy->source && strcmp(enemy->source->name, "SuperFrog") == 0) {
-            /* SuperFrog/Destroy_0.gml:11-20: 20 radial EnemyBullet2 (18 deg apart, spd 4). */
+            /* SuperFrog/Destroy_0.gml:9-15: 20 radial EnemyBullet2 (random_angle + i*18 deg, spd 4, dmg 2). */
+            const float base_ang = rng_range(&game->rng, 0.0f, 360.0f);
             size_t shot;
             for (shot = 0; shot < 20u; ++shot)
                 (void)queue_hostile_projectile(game, entity->x, entity->y,
-                    (float)shot * 18.0f, 4.0f, 2.0f, 4u);
+                    base_ang + (float)shot * 18.0f, 4.0f, 2.0f, 4u);
         }
         if (enemy->source && strcmp(enemy->source->name, "Exploder") == 0) {
-            /* Exploder/Destroy_0.gml:4-12: 8 radial EnemyBullet2 (45 deg apart, spd 4). */
+            /* Exploder/Destroy_0.gml:4-12: 8 radial EnemyBullet2 (random_angle + i*45 deg, spd 4, dmg 2). */
+            const float base_ang = rng_range(&game->rng, 0.0f, 360.0f);
             size_t shot;
             for (shot = 0; shot < 8u; ++shot)
                 (void)queue_hostile_projectile(game, entity->x, entity->y,
-                    (float)shot * 45.0f, 4.0f, 2.0f, 4u);
+                    base_ang + (float)shot * 45.0f, 4.0f, 2.0f, 4u);
         }
         if (enemy->source && strcmp(enemy->source->name, "RatkingRage") == 0) {
             size_t r;
@@ -2128,9 +2368,10 @@ static void enemy_destroy(NtEntityWorld *world, NtEntityHandle handle, void *con
                     enemy->drop_seed + (uint32_t)r * 0x9E3779B9u, NT_SPAWN_FLAG_NO_KILL_CREDIT);
         }
         if (enemy->source && strcmp(enemy->source->name, "InvSpider") == 0 &&
+            game->enemy_pool.live < 48u &&
             ((game->debug_map_active && game->enemy_pool.live <= 1u) ||
-             (!game->debug_map_active && enemy->give_kill && (enemy->drop_seed % 5u) == 0u))) {
-            /* InvSpider/Destroy_0.gml:1-12: 1/5 chance spawns 2 InvSpiders with givekill=0. */
+             (!game->debug_map_active && (enemy->drop_seed % 5u) == 0u))) {
+            /* InvSpider/Destroy_0.gml:1-12: 1/5 chance (even for clones) spawns 2 InvSpiders with givekill=0. */
             size_t c;
             for (c = 0; c < 2u; ++c)
                 (void)spawn_enemy_with_flags(game, "InvSpider", entity->x, entity->y,
@@ -2166,7 +2407,9 @@ static void enemy_destroy(NtEntityWorld *world, NtEntityHandle handle, void *con
             }
         }
         if (enemy->source && (strcmp(enemy->source->name, "MaggotSpawn") == 0 ||
-            strcmp(enemy->source->name, "BigMaggot") == 0)) {
+            strcmp(enemy->source->name, "BigMaggot") == 0 ||
+            (strcmp(enemy->source->name, "JungleFly") == 0 && (enemy->drop_seed % 5u) == 0u))) {
+            /* BigMaggot/Destroy_0.gml:2, MaggotSpawn/Destroy_0.gml, JungleFly/Destroy_0.gml:3-6 (20%). */
             size_t i;
             for (i = 0; i < NT_GAME_SPAWN_QUEUE_CAPACITY; ++i)
                 if (!game->pending_maggot_bursts[i].active) {
@@ -2178,7 +2421,9 @@ static void enemy_destroy(NtEntityWorld *world, NtEntityHandle handle, void *con
                     break;
                 }
         }
-        NtGameCorpse *corpse = (NtGameCorpse *)nt_ring_push(&game->corpse_ring);
+        NtGameCorpse *corpse = (enemy->source && (strcmp(enemy->source->name, "SnowTank") == 0 ||
+            strcmp(enemy->source->name, "GoldSnowTank") == 0)) ?
+            NULL : (NtGameCorpse *)nt_ring_push(&game->corpse_ring);
         if (corpse) {
             corpse->x = entity->x; corpse->y = entity->y;
             corpse->vx = entity->vx; corpse->vy = entity->vy;
@@ -2260,6 +2505,16 @@ static bool blocked(const NtGame *game, float x, float y)
 {
     int min_x, max_x, min_y, max_y, tx, ty;
     if (!game->tiles || !game->map_width || !game->map_height) return true;
+    if (game->world_is_walkable && !game->debug_map_active) {
+        min_x = (int)floorf((x - nt_player_mask_extents[0]) / 16.0f);
+        max_x = (int)floorf((x + nt_player_mask_extents[1]) / 16.0f);
+        min_y = (int)floorf((y - nt_player_mask_extents[2]) / 16.0f);
+        max_y = (int)floorf((y + nt_player_mask_extents[3]) / 16.0f);
+        for (ty = min_y; ty <= max_y; ++ty) for (tx = min_x; tx <= max_x; ++tx) {
+            if (!game->world_is_walkable(game->world_cb_user, tx, ty)) return true;
+        }
+        return false;
+    }
     min_x = (int)floorf((x - nt_player_mask_extents[0]) / (float)NT_GAME_TILE_SIZE);
     max_x = (int)floorf((x + nt_player_mask_extents[1]) / (float)NT_GAME_TILE_SIZE);
     min_y = (int)floorf((y - nt_player_mask_extents[2]) / (float)NT_GAME_TILE_SIZE);
@@ -2278,6 +2533,16 @@ static bool projectile_wall_at(const NtGame *game, float x, float y,
 {
     int min_x, max_x, min_y, max_y, tx, ty;
     if (!game->tiles || !game->map_width || !game->map_height) return false;
+    if (game->world_is_wall && !game->debug_map_active) {
+        min_x = (int)floorf((x - extent[0]) / 16.0f);
+        max_x = (int)floorf((x + extent[1]) / 16.0f);
+        min_y = (int)floorf((y - extent[2]) / 16.0f);
+        max_y = (int)floorf((y + extent[3]) / 16.0f);
+        for (ty = min_y; ty <= max_y; ++ty) for (tx = min_x; tx <= max_x; ++tx) {
+            if (game->world_is_wall(game->world_cb_user, tx, ty)) return true;
+        }
+        return false;
+    }
     min_x = (int)floorf((x - extent[0]) / (float)NT_GAME_TILE_SIZE);
     max_x = (int)floorf((x + extent[1]) / (float)NT_GAME_TILE_SIZE);
     min_y = (int)floorf((y - extent[2]) / (float)NT_GAME_TILE_SIZE);
@@ -2307,6 +2572,17 @@ static void player_update(NtEntityWorld *world, NtEntityHandle handle, void *con
     if (speed > nt_base_character.max_speed && speed > 0.0f) {
         const float scale = nt_base_character.max_speed / speed;
         player->vx *= scale; player->vy *= scale;
+        speed = nt_base_character.max_speed;
+    }
+    if (speed > 0.0f) {
+        /* Player/Step_0.gml:587-605: GameMaker applies friction BEFORE integrating x/y so
+           spider webs (friction=2.0) halve movement speed while walking and ice (0.1) slides smoothly! */
+        const float fric = (game->world_floor_friction && !game->debug_map_active) ?
+            game->world_floor_friction(game->world_cb_user, player->x, player->y) :
+            nt_base_character.friction;
+        const float reduced = speed > fric ? speed - fric : 0.0f;
+        const float scale = reduced / speed;
+        player->vx *= scale; player->vy *= scale;
     }
     nx = player->x + player->vx;
     if (blocked(game, nx, player->y)) {
@@ -2322,13 +2598,6 @@ static void player_update(NtEntityWorld *world, NtEntityHandle handle, void *con
         if (blocked(game, player->x, ny)) player->vy = 0.0f;
     }
     player->y += player->vy;
-    speed = sqrtf(player->vx * player->vx + player->vy * player->vy);
-    if (speed > 0.0f) {
-        const float reduced = speed > nt_base_character.friction
-            ? speed - nt_base_character.friction : 0.0f;
-        const float scale = reduced / speed;
-        player->vx *= scale; player->vy *= scale;
-    }
     if (game->input.aim_valid) game->aim_degrees = game->input.aim_degrees;
     update_player_animation(game, player);
 }
@@ -2408,6 +2677,162 @@ static void release_projectile(NtGame *game, size_t index, ProjectileDestroyReas
     }
 }
 
+void nt_game_set_world_callbacks(NtGame *game,
+    NtGameWallDestroyFn on_wall_destroy,
+    NtGameSubCheckFn is_walkable, NtGameSubCheckFn is_wall, void *user)
+{
+    if (!game) return;
+    game->world_on_wall_destroy = on_wall_destroy;
+    game->world_is_walkable = is_walkable;
+    game->world_is_wall = is_wall;
+    game->world_cb_user = user;
+}
+
+void nt_game_set_floor_friction_cb(NtGame *game, NtGameFrictionFn cb)
+{
+    if (!game) return;
+    game->world_floor_friction = cb;
+}
+
+bool nt_game_try_snowbot_pickup_car(NtGame *game, float car_x, float car_y, float radius, bool is_red_car)
+{
+    /* SnowBot/Collision_Car.gml:1-33: SnowBot picks up Car/FrozenCar -> transforms into SnowBotCar! */
+    const NtEnemyData *car_bot = enemy_data_named("SnowBotCar");
+    size_t i;
+    if (!game || !car_bot) return false;
+    for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i) {
+        NtGameEnemy *en = &game->enemy_storage[i];
+        NtEntity *ent;
+        if (!game->enemy_used[i] || !en->active || en->dead || !en->source) continue;
+        if (strcmp(en->source->name, "SnowBot") != 0) continue;
+        ent = nt_entity_get(&game->entities, en->entity);
+        if (!ent || ent->state != NT_ENTITY_ALIVE) continue;
+        if (hypotf(ent->x - car_x, ent->y - car_y) <= radius) {
+            en->source = car_bot;
+            en->alarm_ticks = 40u; /* SnowBot/Collision_Car.gml:8 */
+            en->animation_state = NT_GAME_STATE_IDLE;
+            en->image_index = 0.0f;
+            en->ammo = 1u; /* Carrying car so SnowBotCar/Alarm_1.gml throws CarThrow! */
+            en->melee_damage = 0.0f; /* SnowBot/Collision_Car.gml:25 */
+            en->walk_ticks = 0u; /* SnowBot/Collision_Car.gml:29 */
+            en->rage = 0u;
+            en->variant = is_red_car ? 1u : 0u;
+            ent->vx = 0.0f;
+            ent->vy = 0.0f;
+            return true;
+        }
+    }
+    return false;
+}
+
+void nt_game_spawn_trap_fire(NtGame *game, float x, float y, float angle_degrees)
+{
+    if (!game) return;
+    (void)spawn_enemy_projectile(game, x, y, angle_degrees, 6.0f, 1.0f, 1.0f, 22u);
+}
+
+void nt_game_spawn_explosion(NtGame *game, float x, float y,
+    float radius, float damage, uint8_t kind)
+{
+    /* kind: 0 = normal sprExplosion (Car/Barrel/Grenade), 1 = Green/Exploder (SmallGenerator),
+       2 = PopoExplosion (IDPD), 3 = ToxicGas burst (ToxicBarrel), 4 = WaterMine 16-bullet burst */
+    NtGameShell *ex;
+    const NtEntity *pl;
+    size_t ei;
+    if (!game) return;
+    if (kind == 4u) {
+        /* WaterMineExplode/Step_0.gml:8-24 + EnemyBullet3/Create_0.gml:1-8:
+           Explosion at (x, y-8) + 16 radial sprEBullet3 at (x, y-12), spd 5..12, friction 0.6! */
+        const float base_ang = rng_range(&game->rng, 0.0f, 360.0f);
+        unsigned b;
+        ex = (NtGameShell *)nt_ring_push(&game->decor_ring);
+        if (ex) {
+            memset(ex, 0, sizeof(*ex));
+            ex->x = x; ex->y = y - 8.0f;
+            ex->life_frames = 23u;
+            ex->bullet_hit = 3u;
+        }
+        clear_walls_radius(game, x, y - 8.0f, 28.0f);
+        for (b = 0; b < 16u; ++b) {
+            float ang = base_ang + (float)b * 22.5f;
+            float rad = ang * NT_PI / 180.0f;
+            float spd = rng_range(&game->rng, 5.0f, 12.0f);
+            void *slot = NULL;
+            NtGameProjectile *p;
+            (void)nt_pool_alloc(&game->projectile_pool, &slot);
+            p = (NtGameProjectile *)slot;
+            if (!p) break;
+            memset(p, 0, sizeof(*p));
+            p->x = x; p->y = y - 12.0f;
+            p->vx = cosf(rad) * spd;
+            p->vy = -sinf(rad) * spd;
+            p->damage = 1.0f;
+            p->friction = 0.6f;
+            p->bouncing = 1u;
+            p->hostile = 8u; /* EnemyBullet3 -> sprEBullet3 */
+            p->lifetime_ticks = 45u;
+        }
+        return;
+    }
+    ex = (NtGameShell *)nt_ring_push(&game->decor_ring);
+    if (ex) {
+        memset(ex, 0, sizeof(*ex));
+        ex->x = x; ex->y = y;
+        ex->life_frames = (kind == 2u) ? 22u : 23u;
+        ex->bullet_hit = (kind == 2u) ? 11u : (kind == 1u ? 4u : 3u);
+    }
+    if (kind == 3u) {
+        /* ToxicBarrel/Destroy_0.gml:4 + ToxicGas/Create_0.gml:4-8: 25 drifting ToxicGas clouds */
+        unsigned g;
+        for (g = 0; g < 25u; ++g) {
+            NtGameShell *tg = (NtGameShell *)nt_ring_push(&game->decor_ring);
+            float ang = rng_range(&game->rng, 0.0f, 360.0f) * NT_PI / 180.0f;
+            float spd = rng_range(&game->rng, 0.2f, 1.7f);
+            if (!tg) break;
+            memset(tg, 0, sizeof(*tg));
+            tg->x = x; tg->y = y;
+            tg->vx = cosf(ang) * spd; tg->vy = -sinf(ang) * spd;
+            tg->rotation = rng_range(&game->rng, 0.0f, 360.0f);
+            tg->life_frames = 90u;
+            tg->bullet_hit = 10u; /* ToxicGas */
+        }
+    }
+    clear_walls_radius(game, x, y, radius);
+    pl = nt_game_player(game);
+    if (!game->debug_map_active && pl && hypotf(pl->x - x, pl->y - y) <= radius) {
+        (void)nt_game_damage_player(game, 5.0f,
+            atan2f(-(pl->y - y), pl->x - x) * 180.0f / NT_PI);
+    }
+    for (ei = 0; ei < NT_GAME_ENEMY_CAPACITY; ++ei) {
+        NtGameEnemy *en = &game->enemy_storage[ei];
+        const NtEntity *ee;
+        if (!game->enemy_used[ei] || !en->active || en->dead || !en->source) continue;
+        ee = nt_entity_get_const(&game->entities, en->entity);
+        if (ee && hypotf(ee->x - x, ee->y - y) <= radius) {
+            (void)nt_game_damage_enemy(game, en->entity, damage, 5.0f,
+                atan2f(-(ee->y - y), ee->x - x) * 180.0f / NT_PI);
+        }
+    }
+}
+
+void nt_game_destroy_projectile(NtGame *game, size_t index)
+{
+    NtGameProjectile *p;
+    if (!game || index >= NT_GAME_PROJECTILE_CAPACITY || !game->projectile_used[index]) return;
+    p = &game->projectile_storage[index];
+    /* Explosive projectiles (allied or enemy) detonate on prop impact! */
+    if (p->grenade) {
+        nt_game_spawn_explosion(game, p->x, p->y, 32.0f, 10.0f, 0u);
+    } else if (p->hostile == 12u || p->visual_kind == 12u ||
+        p->hostile == 24u || p->visual_kind == 24u) {
+        nt_game_spawn_explosion(game, p->x, p->y, 28.0f, 8.0f, 0u);
+    } else if (p->hostile == 19u || p->visual_kind == 19u ||
+        p->hostile == 23u || p->visual_kind == 23u) {
+        nt_game_spawn_explosion(game, p->x, p->y, 32.0f, 8.0f, 2u);
+    }
+    release_projectile(game, index, PROJECTILE_DESTROY_HIT);
+}
+
 bool nt_game_damage_enemy(NtGame *game, NtEntityHandle handle, float damage,
     float knockback, float direction_degrees)
 {
@@ -2422,6 +2847,8 @@ bool nt_game_damage_enemy(NtGame *game, NtEntityHandle handle, float damage,
         return false;
     if (enemy->source && strcmp(enemy->source->name, "Turret") == 0 && enemy->rage == 2u)
         return false; /* BecomeTurret is underground (not a hitme yet). */
+    if (enemy->source && strcmp(enemy->source->name, "BigMaggot") == 0 && enemy->flight_phase >= 1u)
+        return false; /* BigMaggotBurrow is not a hitme (invulnerable while burrowing/underground/emerging). */
     entity->hp = (int16_t)((float)entity->hp - damage);
     enemy->animation_state = NT_GAME_STATE_HURT;
     enemy->image_index = 0.0f; /* scr_hit.gml:31-32 */
@@ -2572,6 +2999,17 @@ static bool update_area_effect(NtGame *game, NtGameProjectile *p)
         int tx, ty;
         const int cx = (int)(p->x / NT_GAME_TILE_SIZE);
         const int cy = (int)(p->y / NT_GAME_TILE_SIZE);
+        if (game->world_on_wall_destroy) {
+            game->world_on_wall_destroy(game->world_cb_user, p->x, p->y, 32.0f);
+        }
+        /* Explosion/Collision_Player.gml: player explosions also damage the player! */
+        {
+            const NtEntity *pl = nt_game_player(game);
+            if (pl && hypotf(pl->x - p->x, pl->y - p->y) <= 32.0f) {
+                (void)nt_game_damage_player(game, 5.0f,
+                    atan2f(-(pl->y - p->y), pl->x - p->x) * 180.0f / NT_PI);
+            }
+        }
         for (ty = cy - 1; ty <= cy + 1; ++ty) {
             for (tx = cx - 1; tx <= cx + 1; ++tx) {
                 if (tx <= 0 || ty <= 0 || tx >= (int)game->map_width - 1 ||
@@ -2651,7 +3089,9 @@ static void update_projectiles(NtGame *game)
                     ex->life_frames = 22u;
                     ex->bullet_hit = 11u; /* PopoExplosion */
                 }
-                if (!player_batted && !game->debug_map_active && pl &&
+                /* PopoExplosion/Collision_Wall.gml: IDPD grenades destroy terrain! */
+                clear_walls_radius(game, p->x, p->y, 28.0f);
+                if (!game->debug_map_active && pl &&
                     hypotf(pl->x - p->x, pl->y - p->y) <= 32.0f)
                     (void)nt_game_damage_player(game, 8.0f,
                         atan2f(-(pl->y - p->y), pl->x - p->x) * 180.0f / NT_PI);
@@ -2673,12 +3113,28 @@ static void update_projectiles(NtGame *game)
             release_projectile(game, i, PROJECTILE_DESTROY_LIFETIME);
             continue;
         }
-        if (p->hostile == 12u || p->hostile == 11u) {
-            /* JockRocket (12) / PopoPlasma (11) accelerate while flying. */
+        if (p->hostile == 11u && p->age_frames == 4u) {
+            /* PopoPlasma/Other_7.gml:4: after 2-frame spawn anim (image_speed=0.5 -> 4 ticks), speed = 7! */
             const float spd = hypotf(p->vx, p->vy);
-            const float max_s = p->hostile == 12u ? 10.0f : 8.0f;
-            if (spd > 0.0f && spd < max_s) {
-                const float ns = spd + (p->hostile == 12u ? 0.5f : 0.35f);
+            if (spd > 0.0f) {
+                p->vx = (p->vx / spd) * 7.0f;
+                p->vy = (p->vy / spd) * 7.0f;
+            }
+        }
+        if (p->hostile == 12u || p->hostile == 24u) {
+            /* JockRocket/Create_0.gml:12 (maxspeed=5) accelerates while flying. */
+            const float spd = hypotf(p->vx, p->vy);
+            if (spd > 0.0f && spd < 5.0f) {
+                const float ns = spd + 0.3f > 5.0f ? 5.0f : spd + 0.3f;
+                p->vx *= ns / spd;
+                p->vy *= ns / spd;
+            }
+        }
+        if (p->hostile == 23u && p->age_frames >= 5u) {
+            /* IDPDRocket/Step_0.gml:4-6: after alarm[1]=5, accelerates +1/tick up to speed 12. */
+            const float spd = hypotf(p->vx, p->vy);
+            if (spd > 0.0f && spd < 12.0f) {
+                const float ns = spd + 1.0f > 12.0f ? 12.0f : spd + 1.0f;
                 p->vx *= ns / spd;
                 p->vy *= ns / spd;
             }
@@ -2708,7 +3164,8 @@ static void update_projectiles(NtGame *game)
                     if (other->hostile == 16u || other->hostile == 7u || other->hostile == 18u) continue;
                     if (hypotf(other->x - p->x, other->y - p->y) <= 26.0f) {
                         const float ref_rad = game->aim_degrees * NT_PI / 180.0f;
-                        if (other->grenade || other->hostile == 19u || other->hostile == 17u) {
+                        if (other->grenade || other->hostile == 19u ||
+                            other->hostile == 17u || other->hostile == 25u) {
                             /* Slash/Collision_projectile.gml: Grenade, PopoNade & CarThrow batted at speed 12! */
                             other->vx = cosf(ref_rad) * 12.0f;
                             other->vy = -sinf(ref_rad) * 12.0f;
@@ -2717,19 +3174,19 @@ static void update_projectiles(NtGame *game)
                                 other->visual_kind = 19u;
                                 other->hostile = 0u;
                                 other->lifetime_ticks = 60u;
-                            } else if (other->hostile == 17u) {
+                            } else if (other->hostile == 17u || other->hostile == 25u) {
                                 other->visual_kind = 17u;
                                 other->hostile = 0u;
                                 other->damage = 20.0f;
                             }
                             other->age_frames = 0u;
-                        } else if (other->hostile == 12u) {
-                            /* JockRocket/Create_0.gml:7 typ=2 -> destroyed & explodes on melee! */
+                        } else if (other->hostile == 12u || other->hostile == 23u || other->hostile == 24u) {
+                            /* JockRocket/Create_0.gml:7 & IDPDRocket/Create_0.gml:6 typ=2 -> destroyed & explodes on melee! */
                             NtGameShell *ex = (NtGameShell *)nt_ring_push(&game->decor_ring);
                             if (ex) {
                                 memset(ex, 0, sizeof(*ex));
                                 ex->x = other->x; ex->y = other->y;
-                                ex->life_frames = 23u; ex->bullet_hit = 3u;
+                                ex->life_frames = 23u; ex->bullet_hit = other->hostile == 23u ? 11u : 3u;
                             }
                             release_projectile(game, j, PROJECTILE_DESTROY_HIT);
                         } else if (other->hostile == 21u) {
@@ -2799,10 +3256,16 @@ static void update_projectiles(NtGame *game)
             activate_area_effect(p, false); /* Grenade/Alarm_0 + Destroy; Explosion source data. */
             continue;
         }
-        extent = p->bolt ? nt_special_projectile_mask_extents[0] :
-            (p->grenade ? nt_special_projectile_mask_extents[1] :
-            (p->plasma ? nt_special_projectile_mask_extents[2] :
-                nt_bullet_mask_extents[p->bouncing ? 1 : 0]));
+        {
+            /* objects/TrapFire/TrapFire.yy:44 + EnemyBullet1: mskEnemyBullet1 is symmetric (3,2,3,2),
+               NOT horizontal Bullet1 (7,8,3,2) which clipped TrapFire Left/Right into Trap's own 16x16 Wall! */
+            static const float enemy_bullet_mask[4] = { 3.0f, 2.0f, 3.0f, 2.0f };
+            extent = p->hostile ? enemy_bullet_mask :
+                (p->bolt ? nt_special_projectile_mask_extents[0] :
+                (p->grenade ? nt_special_projectile_mask_extents[1] :
+                (p->plasma ? nt_special_projectile_mask_extents[2] :
+                    nt_bullet_mask_extents[p->bouncing ? 1 : 0])));
+        }
         nx = p->x + p->vx; ny = p->y + p->vy;
         distance = sqrtf(p->vx * p->vx + p->vy * p->vy);
         samples = (unsigned)ceilf(distance);
@@ -2881,15 +3344,17 @@ static void update_projectiles(NtGame *game)
                             (void)queue_hostile_projectile(game, p->x, p->y,
                                 (float)s * (360.0f / 7.0f) + (float)r * 12.0f,
                                 2.0f + (float)r * 0.6f, 5.0f, 14u);
-                } else if (p->hostile == 12u || p->hostile == 17u) {
-                    /* JockRocket (12) / CarThrow (17) explode on wall impact. */
+                } else if (p->hostile == 12u || p->hostile == 17u || p->hostile == 23u ||
+                    p->hostile == 24u || p->hostile == 25u) {
+                    /* JockRocket (12), CarThrow (17), IDPDRocket (23): explode & destroy terrain! */
                     NtGameShell *ex = (NtGameShell *)nt_ring_push(&game->decor_ring);
                     if (ex) {
                         memset(ex, 0, sizeof(*ex));
                         ex->x = p->x; ex->y = p->y;
                         ex->life_frames = 23u;
-                        ex->bullet_hit = 3u;
+                        ex->bullet_hit = p->hostile == 23u ? 11u : 3u;
                     }
+                    clear_walls_radius(game, p->x, p->y, 28.0f);
                 }
                 release_projectile(game, i, PROJECTILE_DESTROY_WALL);
                 continue;
@@ -2898,14 +3363,78 @@ static void update_projectiles(NtGame *game)
         }
         if (p->hostile) {
             const NtEntity *player = nt_game_player(game);
-            /* TODO(source): extract the exact EnemyBullet/FiredMaggot masks. */
-            if (!game->debug_map_active && player &&
-                hypotf(player->x - p->x, player->y - p->y) <= 8.0f) {
-                if (p->hostile == 6u)
+            const float hit_rad = (p->hostile == 17u || p->hostile == 25u) ? 11.0f : ((p->hostile == 12u || p->hostile == 23u || p->hostile == 24u) ? 10.0f : 8.0f);
+            const bool use_dummy = (game->debug_map_active && game->debug_dummy_x > 1.0f);
+            const float tx = use_dummy ? game->debug_dummy_x : (player ? player->x : 0.0f);
+            const float ty = use_dummy ? game->debug_dummy_y : (player ? player->y : 0.0f);
+            bool hit_target = false;
+            if (use_dummy || player) {
+                /* Check both endpoint and midpoint along step so fast projectiles (CarThrow spd 12) never tunnel. */
+                const float mx = p->x - p->vx * 0.5f;
+                const float my = p->y - p->vy * 0.5f;
+                hit_target = (hypotf(tx - p->x, ty - p->y) <= hit_rad) ||
+                             (hypotf(tx - mx, ty - my) <= hit_rad);
+            }
+            if (hit_target) {
+                if (p->hostile == 6u) {
                     (void)nt_game_spawn_enemy(game, "Maggot", p->x, p->y,
                         game->rng.state ^ p->age_frames);
-                (void)nt_game_damage_player(game, p->damage,
-                    atan2f(-(player->y - p->y), player->x - p->x) * 180.0f / NT_PI);
+                } else if (p->hostile == 12u || p->hostile == 17u || p->hostile == 23u ||
+                    p->hostile == 24u || p->hostile == 25u) {
+                    /* CarThrow (17), JockRocket (12), IDPDRocket (23): explode on hit! */
+                    if (use_dummy) {
+                        int k, count = (p->hostile == 17u || p->hostile == 25u) ? 4 : 1;
+                        for (k = 0; k < count; ++k) {
+                            NtGameShell *ex = (NtGameShell *)nt_ring_push(&game->decor_ring);
+                            if (ex) {
+                                memset(ex, 0, sizeof(*ex));
+                                ex->x = p->x + (count > 1 ? rng_range(&game->rng, -3.0f, 3.0f) : 0.0f);
+                                ex->y = p->y + (count > 1 ? rng_range(&game->rng, -3.0f, 3.0f) : 0.0f);
+                                ex->life_frames = 23u;
+                                ex->bullet_hit = p->hostile == 23u ? 11u : 3u;
+                            }
+                        }
+                    } else {
+                        nt_game_spawn_explosion(game, p->x, p->y, 32.0f, 5.0f, p->hostile == 23u ? 2u : 0u);
+                        if (p->hostile == 17u || p->hostile == 25u) {
+                            int k;
+                            for (k = 0; k < 3; ++k) {
+                                NtGameShell *ex = (NtGameShell *)nt_ring_push(&game->decor_ring);
+                                if (ex) {
+                                    memset(ex, 0, sizeof(*ex));
+                                    ex->x = p->x + rng_range(&game->rng, -3.0f, 3.0f);
+                                    ex->y = p->y + rng_range(&game->rng, -3.0f, 3.0f);
+                                    ex->life_frames = 23u;
+                                    ex->bullet_hit = 3u;
+                                }
+                            }
+                        }
+                    }
+                } else if (p->hostile == 19u) {
+                    NtGameShell *ex = (NtGameShell *)nt_ring_push(&game->decor_ring);
+                    if (ex) {
+                        memset(ex, 0, sizeof(*ex));
+                        ex->x = p->x; ex->y = p->y;
+                        ex->life_frames = 20u;
+                        ex->bullet_hit = 11u; /* PopoExplosion */
+                    }
+                } else if (p->hostile == 20u) {
+                    unsigned s;
+                    for (s = 0; s < 16u; ++s)
+                        (void)queue_hostile_projectile(game, p->x, p->y,
+                            rng_range(&game->rng, 0.0f, 360.0f),
+                            rng_range(&game->rng, 8.0f, 12.0f), 2.0f, 8u);
+                } else if (p->hostile == 21u) {
+                    unsigned r, s;
+                    for (r = 0; r < 4u; ++r)
+                        for (s = 0; s < 7u; ++s)
+                            (void)queue_hostile_projectile(game, p->x, p->y,
+                                (float)s * (360.0f / 7.0f) + (float)r * 12.0f,
+                                2.0f + (float)r * 0.6f, 5.0f, 14u);
+                } else if (!use_dummy) {
+                    (void)nt_game_damage_player(game, p->damage,
+                        atan2f(-(ty - p->y), tx - p->x) * 180.0f / NT_PI);
+                }
                 release_projectile(game, i, PROJECTILE_DESTROY_HIT);
                 continue;
             }
@@ -3076,6 +3605,7 @@ static void restart_simple_level(NtGame *game)
     game->primary_cursed = 0u;
     game->secondary_cursed = 0u;
     game->nochest = 0u;
+    game->noradch = 0u;
     game->same_weapons_for = 0u;
     game->level_hard = 0u;
     game->last_weapon_sig_a = 0u;
@@ -3121,7 +3651,28 @@ static void resolve_enemy_player_contacts(NtGame *game)
     uint8_t visited[NT_GAME_ENEMY_CAPACITY] = {0};
     int cx, cy, ox, oy;
     NtEntity *player = nt_entity_get(&game->entities, game->player);
-    if (game->debug_map_active || !player || !game->map_width || !game->map_height) return;
+    if (!player || !game->map_width || !game->map_height) return;
+    if (game->debug_map_active) {
+        /* In Debug Map, Exploder & SuperFrog still detonate on contact with the dummy
+           (Exploder/Collision_Player.gml:4-5, SuperFrog/Collision_Player.gml:1-2). */
+        size_t i;
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i) {
+            NtGameEnemy *enemy = &game->enemy_storage[i];
+            NtEntity *entity;
+            if (!game->enemy_used[i] || !enemy->active || enemy->dead || !enemy->source) continue;
+            if (strcmp(enemy->source->name, "Exploder") != 0 &&
+                strcmp(enemy->source->name, "SuperFrog") != 0) continue;
+            entity = nt_entity_get(&game->entities, enemy->entity);
+            if (!entity) continue;
+            if (entity->x + enemy->mask_right >= game->debug_dummy_x - nt_player_mask_extents[0] &&
+                entity->x - enemy->mask_left <= game->debug_dummy_x + nt_player_mask_extents[1] &&
+                entity->y + enemy->mask_bottom >= game->debug_dummy_y - nt_player_mask_extents[2] &&
+                entity->y - enemy->mask_top <= game->debug_dummy_y + nt_player_mask_extents[3]) {
+                (void)nt_game_damage_enemy(game, enemy->entity, 999.0f, 0.0f, 0.0f);
+            }
+        }
+        return;
+    }
     cx = (int)floorf(player->x / NT_GAME_TILE_SIZE);
     cy = (int)floorf(player->y / NT_GAME_TILE_SIZE);
     for (oy = -1; oy <= 1; ++oy) for (ox = -1; ox <= 1; ++ox) {
@@ -3148,6 +3699,20 @@ static void resolve_enemy_player_contacts(NtGame *game)
             entity->y + enemy->mask_bottom >= player->y - nt_player_mask_extents[2] &&
             entity->y - enemy->mask_top <= player->y + nt_player_mask_extents[3];
         if (!overlap) continue;
+        if (enemy->source && (strcmp(enemy->source->name, "Exploder") == 0 ||
+            strcmp(enemy->source->name, "SuperFrog") == 0)) {
+            /* Exploder/Collision_Player.gml:4-5 & SuperFrog/Collision_Player.gml:1-2:
+               event_inherited() contact damage, then hp = 0 (instant detonation!). */
+            if (enemy->melee_damage > 0.0f && enemy->can_melee &&
+                !game->player_invulnerability_ticks) {
+                const float angle = atan2f(entity->y - player->y,
+                    entity->x - player->x) * 180.0f / NT_PI;
+                (void)nt_game_damage_player(game, enemy->melee_damage, angle);
+            }
+            (void)nt_game_damage_enemy(game, enemy->entity, 999.0f, 0.0f, 0.0f);
+            if (player->hp <= 0) return;
+            continue;
+        }
         if (enemy->melee_damage > 0.0f && enemy->can_melee &&
             !game->player_invulnerability_ticks) {
             const float angle = atan2f(entity->y - player->y,
@@ -3281,6 +3846,7 @@ static bool spawn_enemy_with_flags(NtGame *game, const char *name, float x,
     enemy->alarm_ticks = (uint16_t)(nt_rng_next(&local_rng) % 90u + 90u);
     enemy->wander_angle = (float)(nt_rng_next(&local_rng) % 360u);
     if (strcmp(name, "Maggot") == 0) enemy->alarm_ticks = (uint16_t)(30u + nt_rng_next(&local_rng) % 21u);
+    if (strcmp(name, "BigMaggot") == 0) enemy->alarm_ticks = (uint16_t)(45u + nt_rng_next(&local_rng) % 10u); /* BigMaggot/Create_0.gml:19 */
     if (strcmp(name, "JungleFly") == 0) enemy->alarm_ticks = (uint16_t)(50u + nt_rng_next(&local_rng) % 10u); /* Create_0.gml:24 */
     if (strcmp(name, "Mimic") == 0 || strcmp(name, "WepMimic") == 0 ||
         strcmp(name, "SuperMimic") == 0) {
@@ -3314,6 +3880,11 @@ static bool spawn_enemy_with_flags(NtGame *game, const char *name, float x,
     if (strcmp(name, "Scorpion") == 0 || strcmp(name, "GoldScorpion") == 0) enemy->ammo = 10u;
     if (strcmp(name, "JungleFly") == 0) enemy->ammo = 3u; /* JungleFly/Create_0.gml: ammo=3 */
     if (strcmp(name, "SnowBotCar") == 0) enemy->ammo = 1u; /* Starts carrying car */
+    if (strcmp(name, "Jock") == 0) enemy->ammo = 5u; /* Jock/Create_0.gml:22 */
+    if (strcmp(name, "Turtle") == 0) enemy->melee_damage = 0.0f; /* Turtle/Other_10.gml:6-8: 4 only while spinning */
+    if (strcmp(name, "PopoFreak") == 0 && !game->debug_map_active)
+        clear_walls_radius(game, entity->x, entity->y, 16.0f); /* PopoFreak/Create_0.gml:21: PortalClear */
+    if (strcmp(name, "Salamander") == 0) enemy->weapon_angle_offset = rng_range(&game->rng, 0.0f, 6.2f); /* Salamander/Create_0.gml:5 */
     if (!(flags & NT_SPAWN_FLAG_NO_KILL_CREDIT) && !game->restarting_level &&
         game->initial_enemy_spawn_count < NT_GAME_INITIAL_ENEMY_CAPACITY) {
         NtGameEnemySpawn *spawn = &game->initial_enemy_spawns[game->initial_enemy_spawn_count++];
@@ -3332,7 +3903,8 @@ bool nt_game_spawn_enemy(NtGame *game, const char *name, float x, float y,
     /* Barrel, GoldBarrel, RadChest, RadMaggotChest are destructible props/canisters. */
     const bool is_prop = name && (strcmp(name, "Barrel") == 0 ||
         strcmp(name, "GoldBarrel") == 0 || strcmp(name, "ToxicBarrel") == 0 ||
-        strcmp(name, "RadChest") == 0 || strcmp(name, "RadMaggotChest") == 0 ||
+        strcmp(name, "RadChest") == 0 || strcmp(name, "RadChestBig") == 0 ||
+        strcmp(name, "RadMaggotChest") == 0 ||
         strcmp(name, "SnowMan") == 0 || strcmp(name, "WaterMine") == 0);
     const uint16_t flags = is_prop ? NT_SPAWN_FLAG_PROP : 0u;
     return spawn_enemy_with_flags(game, name, x, y, seed, flags);
@@ -3739,10 +4311,14 @@ bool nt_game_spawn_area_population(NtGame *game, const uint8_t *flags,
         }
         return true;
     }
-    /* Count eligible enemy tiles to match GML's Floor count outside the 160 px safe zone:
-       scrAreaGetGenerationGoal() = 110 (~55 eligible outside 160 px) or 130 (~70 eligible). */
+    /* Count eligible enemy tiles and apply 3DS-calibrated population model adapted from
+       scrPopulate.gml:19 (gradual scaling, >=28px spawn spacing to avoid stacking, and
+       per-level 3DS ceiling below NT_GAME_ENEMY_CAPACITY to eliminate NtSpawnQueue pop-up). */
     {
         const size_t gml_eligible_ref = (area_id == 7 || area_id == 101 || area_id == 103) ? 70u : 55u;
+        const uint32_t max_cap = (loops == 0u) ?
+            (10u + hard < 22u ? 10u + hard : 22u) :
+            (16u + hard + (uint32_t)loops * 2u < 28u ? 16u + hard + (uint32_t)loops * 2u : 28u);
         size_t eligible = 0u;
         uint32_t roll_den;
         for (i = 0; i < limit; ++i) {
@@ -3752,30 +4328,40 @@ bool nt_game_spawn_area_population(NtGame *game, const uint8_t *flags,
             if (player && hypotf(px - player->x, py - player->y) <= 176.0f) continue;
             ++eligible;
         }
-        roll_den = 10u + hard;
+        roll_den = 20u + hard * 2u;
         if (eligible > gml_eligible_ref)
             roll_den = (uint32_t)(((uint64_t)roll_den * eligible) / gml_eligible_ref);
-        /* Pass 1: scrPopulate.gml:19 */
+        /* Pass 1: scrPopulate.gml:19 (adapted for 3DS spacing & ceiling) */
         for (i = 0; i < limit; ++i) {
             const float px = (float)(i % width) * NT_GAME_TILE_SIZE + 16.0f;
             const float py = (float)(i / width) * NT_GAME_TILE_SIZE + 16.0f;
-            size_t pi;
-            bool on_chest = false;
+            size_t pi, ei;
+            bool blocked = false;
+            if (nt_game_logical_enemies(game) >= max_cap) break;
             if (!(flags[i] & NT_CANDIDATE_ENEMY) || game->tiles[i] != NT_TILE_FLOOR) continue;
             if (player && hypotf(px - player->x, py - player->y) <= 176.0f) continue; /* scrPopEnemies.gml:8 */
             for (pi = 0; pi < NT_GAME_PICKUP_CAPACITY; ++pi) {
                 if (game->pickup_used[pi] && hypotf(game->pickup_storage[pi].x - px,
-                    game->pickup_storage[pi].y - py) < 20.0f) { on_chest = true; break; }
+                    game->pickup_storage[pi].y - py) < 20.0f) { blocked = true; break; }
             }
-            if (on_chest) continue; /* scrPopulate.gml:21 !place_meeting(__props) */
+            if (blocked) continue; /* scrPopulate.gml:21 !place_meeting(__props) */
+            for (ei = 0; ei < NT_GAME_ENEMY_CAPACITY; ++ei) {
+                const NtEntity *ent;
+                if (!game->enemy_used[ei] || !game->enemy_storage[ei].active ||
+                    game->enemy_storage[ei].dead) continue;
+                ent = nt_entity_get_const(&game->entities, game->enemy_storage[ei].entity);
+                if (ent && hypotf(ent->x - px, ent->y - py) < 28.0f) { blocked = true; break; }
+            }
+            if (blocked) continue;
             if (nt_rng_bounded(&rng, roll_den) < hard) {
                 (void)spawn_world_branch_at(game, area_id, subarea, max_subarea, loops, px, py, &rng);
             }
         }
     }
-    /* Pass 2: scrPopulate.gml:183-191 minimum enemy cap (continue on probabilistic miss!). */
+    /* Pass 2: scrPopulate.gml:183-191 minimum enemy cap (with >=28px spacing). */
     while (nt_game_logical_enemies(game) < min_cap && guard < 128u) {
-        size_t valid = 0, pick, chosen = limit;
+        size_t valid = 0, pick, chosen = limit, ei;
+        bool too_close = false;
         ++guard;
         for (i = 0; i < limit; ++i) {
             const float px = (float)(i % width) * NT_GAME_TILE_SIZE + 16.0f;
@@ -3794,9 +4380,19 @@ bool nt_game_spawn_area_population(NtGame *game, const uint8_t *flags,
             if (!pick--) { chosen = i; break; }
         }
         if (chosen == limit) break;
-        (void)spawn_world_branch_at(game, area_id, subarea, max_subarea, loops,
-            (float)(chosen % width) * NT_GAME_TILE_SIZE + 16.0f,
-            (float)(chosen / width) * NT_GAME_TILE_SIZE + 16.0f, &rng);
+        {
+            const float cx = (float)(chosen % width) * NT_GAME_TILE_SIZE + 16.0f;
+            const float cy = (float)(chosen / width) * NT_GAME_TILE_SIZE + 16.0f;
+            for (ei = 0; ei < NT_GAME_ENEMY_CAPACITY; ++ei) {
+                const NtEntity *ent;
+                if (!game->enemy_used[ei] || !game->enemy_storage[ei].active ||
+                    game->enemy_storage[ei].dead) continue;
+                ent = nt_entity_get_const(&game->entities, game->enemy_storage[ei].entity);
+                if (ent && hypotf(ent->x - cx, ent->y - cy) < 28.0f) { too_close = true; break; }
+            }
+            if (too_close) continue;
+            (void)spawn_world_branch_at(game, area_id, subarea, max_subarea, loops, cx, cy, &rng);
+        }
     }
     /* Pass 3 (Loop only): scrPopulate.gml:288-305 enemy clusters (random(60) < loops -> repeat(3+loops)). */
     if (loops > 0u && area_id != 102) {
@@ -4083,6 +4679,22 @@ void nt_game_on_level_advance(NtGame *game, uint16_t next_area_id, uint16_t next
     }
     if (unopened_weapon_chest && !(next_area_id == 1u && next_subarea == 1u))
         ++game->nochest;
+    /* GameCont/Other_5.gml:148-151: unbroken RadChest/RadChestBig/RadMaggotChest increments noradch! */
+    {
+        bool unbroken_rad = false;
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i) {
+            const NtGameEnemy *en = &game->enemy_storage[i];
+            if (!game->enemy_used[i] || !en->active || en->dead || !en->source) continue;
+            if (strcmp(en->source->name, "RadChest") == 0 ||
+                strcmp(en->source->name, "RadChestBig") == 0 ||
+                strcmp(en->source->name, "RadMaggotChest") == 0) {
+                unbroken_rad = true;
+                break;
+            }
+        }
+        if (unbroken_rad) ++game->noradch;
+        else game->noradch = 0u;
+    }
     primary = current_weapon(game);
     sig_a = primary ? primary->id : 0u;
     sig_b = game->secondary_weapon_id;
@@ -4184,9 +4796,9 @@ size_t nt_game_spawn_level_chests(NtGame *game, const uint8_t *flags,
     /* GenCont/Destroy_0.gml:141-166: Palace 7-3 spawns WeaponChest at (10016-32, 10000)
        and AmmoChest at (10016+32, 10000) relative to Player spawn (10016, 10016). */
     if (area_id == nt_chest_area_palace && subarea >= max_subarea) {
-        const float base_x = player ? player->x :
-            (float)(game->map_width / 2u) * NT_GAME_TILE_SIZE + 16.0f;
-        const float base_y = player ? player->y - 16.0f :
+        const float base_x = player ? player->x - 16.0f :
+            (float)(game->map_width / 2u) * NT_GAME_TILE_SIZE;
+        const float base_y = player ? player->y - 32.0f :
             (float)(game->map_height / 2u) * NT_GAME_TILE_SIZE;
         if (add_pickup_typed(game, NT_PICKUP_WEAPON_CHEST, base_x - 32.0f, base_y, 0.0f, 0u, 0, 0u))
             ++spawned;
@@ -4262,12 +4874,19 @@ size_t nt_game_spawn_level_chests(NtGame *game, const uint8_t *flags,
                 ++spawned;
         }
     }
-    /* 4) RadChest / RadMaggotChest canister (scrPopChests.gml: RadChest in every normal level). */
+    /* 4) RadChest / RadChestBig / RadMaggotChest canister (scrPopChests.gml:82-115). */
     if (pick_chest_cell(game, flags, count, used_cells, used_count, &rng, &cell)) {
         const float cx = (float)(cell % game->map_width) * NT_GAME_TILE_SIZE + 16.0f;
         const float cy = (float)(cell / game->map_width) * NT_GAME_TILE_SIZE + 16.0f;
-        const char *canister = ((area_id == 1u || area_id == 2u) &&
-            nt_rng_bounded(&rng, 4u) == 0u) ? "RadMaggotChest" : "RadChest";
+        const char *canister;
+        if (game->noradch > 0u) {
+            /* scrPopChests.gml:84-95: skipping a RadChest upgrades the next level's canister to RadChestBig! */
+            canister = "RadChestBig";
+        } else if ((area_id == 1u || area_id == 2u) && nt_rng_bounded(&rng, 4u) == 0u) {
+            canister = "RadMaggotChest";
+        } else {
+            canister = "RadChest";
+        }
         (void)nt_game_spawn_enemy(game, canister, cx, cy, nt_rng_next(&rng));
     }
     return spawned;
@@ -4397,6 +5016,7 @@ static void update_portal(NtGame *game)
                 const NtEntity *ee;
                 if (!game->enemy_used[ei] || !en->active || !en->is_prop || !en->source) continue;
                 if (strcmp(en->source->name, "RadChest") != 0 &&
+                    strcmp(en->source->name, "RadChestBig") != 0 &&
                     strcmp(en->source->name, "RadMaggotChest") != 0) continue;
                 ee = nt_entity_get_const(&game->entities, en->entity);
                 if (ee && hypotf(ee->x - game->portal_x, ee->y - game->portal_y) <= 72.0f)
@@ -4477,6 +5097,9 @@ static void portal_clear_overlapping_walls(NtGame *game)
        Portal/Collision_Wall calls scrWallDestroy on each overlapping Wall. */
     int x0, x1, y0, y1, x, y;
     if (!game || !game->tiles || !game->map_width || !game->map_height) return;
+    if (game->world_on_wall_destroy) {
+        game->world_on_wall_destroy(game->world_cb_user, game->portal_x, game->portal_y, 28.0f);
+    }
     x0 = (int)floorf((game->portal_x - 16.0f) / NT_GAME_TILE_SIZE);
     x1 = (int)floorf((game->portal_x + 15.999f) / NT_GAME_TILE_SIZE);
     y0 = (int)floorf((game->portal_y - 16.0f) / NT_GAME_TILE_SIZE);
@@ -4489,12 +5112,7 @@ static void portal_clear_overlapping_walls(NtGame *game)
         if (game->tiles[tile_index] != NT_TILE_WALL) continue;
         game->terrain_storage[tile_index] = NT_TILE_FLOOR;
         ++game->portal_terrain_tiles_destroyed;
-        floor_explosion = (NtGameShell *)nt_ring_push(&game->decor_ring);
-        memset(floor_explosion, 0, sizeof(*floor_explosion));
-        floor_explosion->x = (float)x * NT_GAME_TILE_SIZE + NT_GAME_TILE_SIZE * 0.5f;
-        floor_explosion->y = (float)y * NT_GAME_TILE_SIZE + NT_GAME_TILE_SIZE * 0.5f;
-        floor_explosion->life_frames = 6u;
-        floor_explosion->bullet_hit = 4u; /* FloorExplo visible placeholder. */
+        (void)floor_explosion;
     }
 }
 
@@ -4608,12 +5226,14 @@ static bool collect_pickup(NtGame *game, size_t nearest)
                 (void)spawn_weapon_pickup(game, x, y, decide_slice_weapon(game, 2),
                     true, true, true);
             } else if (chest_type == NT_PICKUP_BIG_WEAPON_CHEST) {
-                game->nochest = 0u; /* objects/BigWeaponChest/Destroy_0.gml:1 */
+                game->nochest = 0u;
+    game->noradch = 0u; /* objects/BigWeaponChest/Destroy_0.gml:1 */
                 for (k = 0; k < 3u; ++k)
                     (void)spawn_weapon_pickup(game, x, y, decide_slice_weapon(game, 0),
                         true, false, true);
             } else if (chest_type == NT_PICKUP_CURSED_BIG_CHEST) {
-                game->nochest = 0u; /* objects/CursedBigChest/Destroy_0.gml:1 */
+                game->nochest = 0u;
+    game->noradch = 0u; /* objects/CursedBigChest/Destroy_0.gml:1 */
                 for (k = 0; k < 3u; ++k)
                     (void)spawn_weapon_pickup(game, x, y, decide_slice_weapon(game, 2),
                         true, true, true);
@@ -4685,11 +5305,20 @@ static bool collect_pickup(NtGame *game, size_t nearest)
                     (void)nt_pool_release(&game->pickup_pool, collected);
                 }
             } else {
-                /* Both slots occupied: swap primary onto floor without granting extra ammo. */
+                /* Both slots occupied (Player/Collision_WepPickup.gml:39-48):
+                   drop old primary weapon onto the floor with slide + spin (scrWeaponPickupCreate)! */
                 const uint8_t old_cursed = game->primary_cursed;
+                const float toss_ang = rng_range(&game->rng, 0.0f, 360.0f) * NT_PI / 180.0f;
+                const float toss_spd = rng_range(&game->rng, 2.0f, 4.0f);
                 p->weapon_id = old->id;
                 p->cursed = old_cursed;
                 p->has_ammo = 0u;
+                p->visible = 1u;
+                p->active = 1u;
+                p->image_index = 0.0f;
+                p->vx = cosf(toss_ang) * toss_spd;
+                p->vy = -sinf(toss_ang) * toss_spd;
+                p->rotspeed = (nt_rng_bounded(&game->rng, 2u) == 0u) ? 1.0f : -1.0f;
                 game->weapon_index = (size_t)next;
                 game->reload_frames = 0u;
                 game->primary_cursed = new_cursed;
@@ -4919,12 +5548,28 @@ static void update_decor(NtGame *game)
                     NtGameEnemy *en = &game->enemy_storage[ei];
                     NtEntity *et;
                     if (!game->enemy_used[ei] || !en->active || en->dead || !en->source) continue;
-                    if (strcmp(en->source->name, "Exploder") == 0 ||
-                        strcmp(en->source->name, "SuperFrog") == 0 ||
+                    et = nt_entity_get(&game->entities, en->entity);
+                    if (!et) continue;
+                    if (strcmp(en->source->name, "Exploder") == 0) {
+                        /* Exploder/Collision_ToxicGas.gml:18-19: transforms into SuperFrog! */
+                        if (hypotf(et->x - shell->x, et->y - shell->y) <= 16.0f) {
+                            const NtEnemyData *sf = enemy_data_named("SuperFrog");
+                            if (sf) {
+                                en->source = sf;
+                                et->hp = (int16_t)sf->max_hp;
+                                en->max_hp = sf->max_hp;
+                                en->melee_damage = sf->melee_damage;
+                                en->rage = 0u;
+                                en->alarm_ticks = 20u;
+                                en->alarm2_ticks = 3u;
+                            }
+                        }
+                        continue;
+                    }
+                    if (strcmp(en->source->name, "SuperFrog") == 0 ||
                         strcmp(en->source->name, "FrogEgg") == 0 ||
                         strcmp(en->source->name, "ToxicBarrel") == 0) continue;
-                    et = nt_entity_get(&game->entities, en->entity);
-                    if (et && hypotf(et->x - shell->x, et->y - shell->y) <= 14.0f)
+                    if (hypotf(et->x - shell->x, et->y - shell->y) <= 14.0f)
                         (void)nt_game_damage_enemy(game, en->entity, 1.0f, 0.0f, 0.0f);
                 }
             }
@@ -4957,6 +5602,32 @@ static void update_decor(NtGame *game)
             if (game->enemy_pool.live < (game->debug_map_active ? 8u : 48u)) {
                 (void)spawn_enemy_with_flags(game, "Freak", shell->x, shell->y,
                     nt_rng_next(&game->rng), NT_SPAWN_FLAG_NO_KILL_CREDIT);
+            }
+        }
+        if ((shell->bullet_hit == 14u || shell->bullet_hit == 15u) &&
+            shell->age_frames + 1u == shell->life_frames) {
+            /* SnowTankExplode/Alarm_1.gml:1-15: 3x Explosion (+terrain destroy) + SnowTank/GoldTank Corpse! */
+            const char *tname = (shell->bullet_hit == 15u) ? "GoldSnowTank" : "SnowTank";
+            const NtEnemyData *td = enemy_data_named(tname);
+            NtGameCorpse *corpse = (NtGameCorpse *)nt_ring_push(&game->corpse_ring);
+            int k;
+            nt_game_spawn_explosion(game, shell->x, shell->y, 34.0f, 10.0f, 0u);
+            for (k = 0; k < 2; ++k) {
+                NtGameShell *ex = (NtGameShell *)nt_ring_push(&game->decor_ring);
+                if (ex) {
+                    memset(ex, 0, sizeof(*ex));
+                    ex->x = shell->x + rng_range(&game->rng, -4.0f, 4.0f);
+                    ex->y = shell->y + rng_range(&game->rng, -4.0f, 4.0f);
+                    ex->life_frames = 23u;
+                    ex->bullet_hit = 3u;
+                }
+            }
+            if (corpse) {
+                memset(corpse, 0, sizeof(*corpse));
+                corpse->x = shell->x; corpse->y = shell->y;
+                corpse->name = tname;
+                corpse->frame_count = td ? td->dead_frame_count : 6u;
+                corpse->active = 1u;
             }
         }
         if (shell->bullet_hit) {
@@ -5159,61 +5830,178 @@ void nt_game_set_level(NtGame *game, const uint8_t *tiles,
     }
 }
 
+bool nt_game_debug_props_room_start(NtGame *game, uint32_t seed)
+{
+    unsigned x, y;
+    const uint16_t width = NT_GAME_DEBUG_CELL_W;
+    const uint16_t height = NT_GAME_DEBUG_CELL_H;
+    if (!game) return false;
+    memset(game->debug_tiles, NT_TILE_WALL, sizeof(game->debug_tiles));
+    for (y = 1u; y + 1u < height; ++y)
+        for (x = 1u; x + 1u < width; ++x)
+            game->debug_tiles[(size_t)y * width + x] = NT_TILE_FLOOR;
+    game->debug_map_active = 0u;
+    nt_game_set_level(game, game->debug_tiles, width, height, 2u, 2u);
+    game->debug_map_active = 1u;
+    game->debug_enemy_name = NULL;
+    game->debug_dummy_x = 0.0f;
+    game->debug_dummy_y = 0.0f;
+    nt_game_reseed(game, seed);
+    return true;
+}
+
 bool nt_game_debug_cell_start(NtGame *game, const char *enemy_name,
     uint32_t seed)
 {
     unsigned x, y;
     const uint16_t width = NT_GAME_DEBUG_CELL_W;
     const uint16_t height = NT_GAME_DEBUG_CELL_H;
-    if (!game || !enemy_name || !enemy_data_named(enemy_name)) return false;
+    const char *spawn_name = enemy_name;
+    bool is_red_car_variant = false;
+    bool is_trap_cell = false;
+    if (!game || !enemy_name) return false;
+    if (strcmp(enemy_name, "SnowBandit") == 0) spawn_name = "Bandit";
+    else if (strcmp(enemy_name, "SnowBotRedCar") == 0) { spawn_name = "SnowBotCar"; is_red_car_variant = true; }
+    else if (strcmp(enemy_name, "Trap") == 0) is_trap_cell = true;
+    if (!is_trap_cell && !enemy_data_named(spawn_name)) return false;
     memset(game->debug_tiles, NT_TILE_WALL, sizeof(game->debug_tiles));
     for (y = 1u; y + 1u < height; ++y)
         for (x = 1u; x + 1u < width; ++x)
             game->debug_tiles[(size_t)y * width + x] = NT_TILE_FLOOR;
+    /* BigMaggot/Alarm_1.gml:7 requires blocked LOS + hp < max_hp to trigger BigMaggotBurrow:
+       place a 3-tile interior wall pillar between dummy (col 2) and BigMaggot (col 8). */
+    if (!is_trap_cell && strcmp(spawn_name, "BigMaggot") == 0) {
+        for (y = 4u; y <= 8u && y + 1u < height; ++y)
+            game->debug_tiles[(size_t)y * width + 5u] = NT_TILE_WALL;
+    }
     game->debug_map_active = 0u;
-    nt_game_set_level(game, game->debug_tiles, width, height, 5u, 6u);
+    nt_game_set_level(game, game->debug_tiles, width, height, 4u, 2u);
     game->debug_map_active = 1u;
     game->debug_enemy_name = enemy_name;
     /* JungleFly/Alarm_1.gml:7 requires target distance >96 to fire. */
     game->debug_dummy_x = 2.0f * NT_GAME_TILE_SIZE + NT_GAME_TILE_SIZE * 0.5f;
     game->debug_dummy_y = 6.0f * NT_GAME_TILE_SIZE + NT_GAME_TILE_SIZE * 0.5f;
     nt_game_reseed(game, seed);
+    if (is_trap_cell) return true;
     {
-        const bool close_spawn = strcmp(enemy_name, "MeleeBandit") == 0 ||
-            strcmp(enemy_name, "JungleAssassin") == 0 ||
-            strcmp(enemy_name, "EliteInspector") == 0 ||
-            strcmp(enemy_name, "SnowBotCar") == 0 ||
-            strcmp(enemy_name, "RatkingRage") == 0 ||
-            strcmp(enemy_name, "ExploFreak") == 0 ||
-            is_mimic_name(enemy_name);
-        const bool far_spawn = strcmp(enemy_name, "Sniper") == 0 ||
-            strcmp(enemy_name, "JungleFly") == 0 ||
-            strcmp(enemy_name, "SnowTank") == 0 ||
-            strcmp(enemy_name, "GoldSnowTank") == 0;
-        const bool is_prop = strcmp(enemy_name, "Barrel") == 0 ||
-            strcmp(enemy_name, "GoldBarrel") == 0 ||
-            strcmp(enemy_name, "ToxicBarrel") == 0 ||
-            strcmp(enemy_name, "RadChest") == 0 ||
-            strcmp(enemy_name, "RadMaggotChest") == 0 ||
-            strcmp(enemy_name, "SnowMan") == 0 ||
-            strcmp(enemy_name, "WaterMine") == 0;
-        const float spawn_col = close_spawn ? 3.0f : (far_spawn ? 13.0f : 6.0f);
-        const bool ok = spawn_enemy_with_flags(game, enemy_name,
+        const bool close_spawn = strcmp(spawn_name, "MeleeBandit") == 0 ||
+            strcmp(spawn_name, "JungleAssassin") == 0 ||
+            strcmp(spawn_name, "EliteInspector") == 0 ||
+            strcmp(spawn_name, "RatkingRage") == 0 ||
+            strcmp(spawn_name, "ExploFreak") == 0 ||
+            strcmp(spawn_name, "MaggotSpawn") == 0 ||
+            strcmp(spawn_name, "Exploder") == 0 ||
+            is_mimic_name(spawn_name);
+        const bool mid_spawn = strcmp(spawn_name, "SnowBotCar") == 0 ||
+            strcmp(spawn_name, "BigMaggot") == 0;
+        const bool far_spawn = strcmp(spawn_name, "Sniper") == 0 ||
+            strcmp(spawn_name, "JungleFly") == 0 ||
+            strcmp(spawn_name, "SnowTank") == 0 ||
+            strcmp(spawn_name, "GoldSnowTank") == 0 ||
+            strcmp(spawn_name, "Jock") == 0;
+        const bool is_prop = strcmp(spawn_name, "Barrel") == 0 ||
+            strcmp(spawn_name, "GoldBarrel") == 0 ||
+            strcmp(spawn_name, "ToxicBarrel") == 0 ||
+            strcmp(spawn_name, "RadChest") == 0 ||
+            strcmp(spawn_name, "RadChestBig") == 0 ||
+            strcmp(spawn_name, "RadMaggotChest") == 0 ||
+            strcmp(spawn_name, "SnowMan") == 0 ||
+            strcmp(spawn_name, "WaterMine") == 0;
+        const float spawn_col = close_spawn ? 3.2f : (mid_spawn ? 8.0f : (far_spawn ? 12.0f : 6.0f));
+        const bool ok = spawn_enemy_with_flags(game, spawn_name,
             spawn_col * NT_GAME_TILE_SIZE + NT_GAME_TILE_SIZE * 0.5f,
             game->debug_dummy_y, seed, NT_SPAWN_FLAG_NO_KILL_CREDIT |
             (is_prop ? NT_SPAWN_FLAG_PROP : 0u));
-        if (ok && (is_mimic_name(enemy_name) || strcmp(enemy_name, "DogGuardian") == 0)) {
+        if (ok && (is_red_car_variant || is_mimic_name(spawn_name) || strcmp(spawn_name, "DogGuardian") == 0)) {
             size_t i;
             for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
                 if (game->enemy_used[i] && game->enemy_storage[i].active &&
                     game->enemy_storage[i].source &&
-                    strcmp(game->enemy_storage[i].source->name, enemy_name) == 0) {
-                    game->enemy_storage[i].alarm_ticks = 15u;
+                    strcmp(game->enemy_storage[i].source->name, spawn_name) == 0) {
+                    if (is_red_car_variant) game->enemy_storage[i].variant = 1u;
+                    else game->enemy_storage[i].alarm_ticks = 15u;
                     break;
                 }
         }
         return ok;
     }
+}
+
+bool nt_game_debug_cell_status(const NtGame *game, NtDebugCellStatus *out)
+{
+    size_t i;
+    uint16_t hostile_proj = 0u;
+    if (!game || !out || !game->debug_map_active) return false;
+    memset(out, 0, sizeof(*out));
+    out->enemy_name = game->debug_enemy_name ? game->debug_enemy_name : "";
+    for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i) {
+        if (!game->projectile_used[i]) continue;
+        if (game->projectile_storage[i].hostile != 0u) ++hostile_proj;
+    }
+    out->hostile_projectiles = hostile_proj;
+    if (strcmp(out->enemy_name, "Trap") == 0) {
+        out->active = 1u;
+        out->state_name = hostile_proj > 0u ? "FIRE" : "TRAP";
+        return true;
+    }
+    for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i) {
+        const NtGameEnemy *en = &game->enemy_storage[i];
+        const NtEntity *ent;
+        const char *ename;
+        if (!game->enemy_used[i] || !en->active || en->dead || !en->source) continue;
+        ent = nt_entity_get_const(&game->entities, en->entity);
+        ename = en->source->name;
+        out->active = 1u;
+        out->alarm1_ticks = en->alarm_ticks;
+        out->alarm2_ticks = en->alarm2_ticks;
+        out->hp = ent ? ent->hp : 0;
+        out->max_hp = (int16_t)en->max_hp;
+        if (strcmp(ename, "BigMaggot") == 0 && en->flight_phase == 1u)
+            out->state_name = "BURROW";
+        else if (strcmp(ename, "BigMaggot") == 0 && en->flight_phase == 2u)
+            out->state_name = "UNDER";
+        else if (strcmp(ename, "BigMaggot") == 0 && en->flight_phase == 3u)
+            out->state_name = "APPEAR";
+        else if (en->flight_phase > 0u)
+            out->state_name = "FLY";
+        else if (en->roll_ticks > 0u)
+            out->state_name = "ROLL";
+        else if (en->hurt_ticks > 0u)
+            out->state_name = "HURT";
+        else if (en->animation_state == NT_GAME_STATE_TELL)
+            out->state_name = "TELL";
+        else if (en->animation_state == NT_GAME_STATE_FIRE)
+            out->state_name = "FIRE";
+        else if (en->animation_state == NT_GAME_STATE_WALK || en->walk_ticks > 0u)
+            out->state_name = "WALK";
+        else if (en->animation_state == NT_GAME_STATE_DEAD)
+            out->state_name = "HIDE";
+        else
+            out->state_name = "IDLE";
+        return true;
+    }
+    out->state_name = "DEAD";
+    return true;
+}
+
+size_t nt_game_format_debug_indicator(const NtGame *game, bool english,
+    char *out, size_t out_size)
+{
+    NtDebugCellStatus st;
+    int written;
+    if (!out || !out_size) return 0u;
+    out[0] = '\0';
+    if (!nt_game_debug_cell_status(game, &st)) return 0u;
+    if (english) {
+        written = snprintf(out, out_size, "St:%s A1:%u A2:%u Proj:%u",
+            st.state_name, (unsigned)st.alarm1_ticks,
+            (unsigned)st.alarm2_ticks, (unsigned)st.hostile_projectiles);
+    } else {
+        written = snprintf(out, out_size, "Est:%s A1:%u A2:%u Proy:%u",
+            st.state_name, (unsigned)st.alarm1_ticks,
+            (unsigned)st.alarm2_ticks, (unsigned)st.hostile_projectiles);
+    }
+    return written > 0 ? (size_t)written : 0u;
 }
 
 void nt_game_reseed(NtGame *game, uint32_t seed)
@@ -5241,7 +6029,7 @@ void nt_game_step(NtGame *game, NtGameInput input)
         }
     }
     if (input.change_weapon && nt_slice_weapon_count) {
-        if (game->debug_map_active) {
+        if (game->debug_map_active || game->debug_run_godmode) {
             game->weapon_index = (game->weapon_index + 1u) % nt_slice_weapon_count;
             game->reload_frames = 0u;
         } else if (game->secondary_weapon_id != 0u) {
@@ -5350,9 +6138,29 @@ void nt_game_draw(const NtGame *game, NtGameDrawFn draw, void *user)
     size_t i;
     const NtEntity *player;
     if (!game || !draw) return;
+    /* Draw corpses (Corpse depth=1) and opened/closed chests BEFORE player and living enemies! */
+    for (i = 0; i < NT_GAME_CORPSE_CAPACITY; ++i) {
+        const NtGameCorpse *corpse = &game->corpse_storage[i];
+        if (corpse->active) draw(user, NT_GAME_DRAW_CORPSE, corpse->name,
+            NT_GAME_STATE_DEAD, corpse->x, corpse->y, 0.0f,
+            corpse->animation_done ? 999.0f : corpse->image_index);
+    }
+    for (i = 0; i < game->opened_chest_count && i < NT_GAME_OPENED_CHEST_CAPACITY; ++i) {
+        const NtGameOpenedChest *oc = &game->opened_chests[i];
+        if (oc->active)
+            draw(user, NT_GAME_DRAW_CHEST_OPEN, chest_open_name(oc->type),
+                NT_GAME_STATE_IDLE, oc->x, oc->y, 0.0f, oc->image_index);
+    }
+    for (i = 0; i < NT_GAME_PICKUP_CAPACITY; ++i) if (game->pickup_used[i]) {
+        const NtGamePickup *p = &game->pickup_storage[i];
+        if (is_chest_pickup(p->type)) {
+            if (p->active) draw(user, NT_GAME_DRAW_CHEST, chest_closed_name(p->type),
+                NT_GAME_STATE_IDLE, p->x, p->y, 0.0f, p->image_index);
+        }
+    }
     dispatch.game = game; dispatch.draw = draw; dispatch.user = user;
     nt_entity_draw_all((NtEntityWorld *)&game->entities, &dispatch);
-    if (game->debug_map_active)
+    if (game->debug_map_active && game->debug_dummy_x > 1.0f)
         draw(user, NT_GAME_DRAW_DEBUG_DUMMY, "Dummy", NT_GAME_STATE_IDLE,
             game->debug_dummy_x, game->debug_dummy_y, 0.0f, 0.0f);
     for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i) {
@@ -5391,6 +6199,9 @@ void nt_game_draw(const NtGame *game, NtGameDrawFn draw, void *user)
                 else if (hk == 20u) kind = NT_GAME_DRAW_ENEMY_FLAK;
                 else if (hk == 21u) kind = NT_GAME_DRAW_BIG_GUARDIAN_BULLET;
                 else if (hk == 22u) kind = NT_GAME_DRAW_TRAP_FIRE;
+                else if (hk == 23u) kind = NT_GAME_DRAW_POPO_ROCKET;
+                else if (hk == 24u) kind = NT_GAME_DRAW_GOLD_ROCKET;
+                else if (hk == 25u) kind = NT_GAME_DRAW_RED_CAR_THROW;
             }
             {
                 const uint8_t hk = p->hostile ? p->hostile : p->visual_kind;
@@ -5407,6 +6218,8 @@ void nt_game_draw(const NtGame *game, NtGameDrawFn draw, void *user)
                     img = (float)(60u > p->age_frames ? 60u - p->age_frames : 0u);
                 else if (kind == NT_GAME_DRAW_POPO_NADE)
                     img = (float)(p->lifetime_ticks > p->age_frames ? (unsigned)(p->lifetime_ticks - p->age_frames) : 0u);
+                else if (kind == NT_GAME_DRAW_TRAP_FIRE)
+                    img = (float)p->age_frames * 0.25f; /* TrapFire/Create_0.gml:2 */
                 else if (hk >= 3u)
                     img = p->age_frames > 0u ? (float)(1u + (p->age_frames / 3u)) : 0.0f;
                 draw(user, kind, NULL,
@@ -5419,12 +6232,6 @@ void nt_game_draw(const NtGame *game, NtGameDrawFn draw, void *user)
     }
     player = nt_game_player(game);
     (void)player;
-    for (i = 0; i < game->opened_chest_count && i < NT_GAME_OPENED_CHEST_CAPACITY; ++i) {
-        const NtGameOpenedChest *oc = &game->opened_chests[i];
-        if (oc->active)
-            draw(user, NT_GAME_DRAW_CHEST_OPEN, chest_open_name(oc->type),
-                NT_GAME_STATE_IDLE, oc->x, oc->y, 0.0f, oc->image_index);
-    }
     for (i = 0; i < NT_GAME_DECOR_CAPACITY; ++i) {
         const NtGameShell *shell = &game->decor_storage[i];
         if (shell->bullet_hit == 2u && shell->life_frames && shell->age_frames < shell->life_frames)
@@ -5459,17 +6266,17 @@ void nt_game_draw(const NtGame *game, NtGameDrawFn draw, void *user)
             shell->life_frames && shell->age_frames < shell->life_frames)
             draw(user, NT_GAME_DRAW_IDPD_PORTAL, shell->age_frames < 40u ? "IDPDPortal" : "IDPDPortalClose",
                 NT_GAME_STATE_IDLE, shell->x, shell->y, 0.0f, (float)shell->age_frames * 0.4f);
+        else if ((shell->bullet_hit == 14u || shell->bullet_hit == 15u) &&
+            shell->life_frames && shell->age_frames < shell->life_frames)
+            draw(user, NT_GAME_DRAW_ENEMY, shell->bullet_hit == 15u ? "GoldSnowTank" : "SnowTank",
+                NT_GAME_STATE_TELL, shell->x, shell->y, shell->rotation, (float)shell->age_frames * 0.4f);
         else if (!shell->bullet_hit && shell->life_frames && shell->age_frames < shell->life_frames)
             draw(user, NT_GAME_DRAW_SHELL, NULL, NT_GAME_STATE_IDLE,
                 shell->x, shell->y, shell->rotation, 0.0f);
     }
     for (i = 0; i < NT_GAME_PICKUP_CAPACITY; ++i) if (game->pickup_used[i]) {
         const NtGamePickup *p = &game->pickup_storage[i];
-        if (is_chest_pickup(p->type)) {
-            if (p->active) draw(user, NT_GAME_DRAW_CHEST, chest_closed_name(p->type),
-                NT_GAME_STATE_IDLE, p->x, p->y, 0.0f, p->image_index);
-            continue;
-        }
+        if (is_chest_pickup(p->type)) continue; /* Already drawn behind entities! */
         if (p->type == NT_PICKUP_WEAPON) {
             const NtWeaponData *w = nt_weapon_by_id(p->weapon_id);
             if (p->active && p->visible) draw(user, NT_GAME_DRAW_PICKUP,
@@ -5482,12 +6289,6 @@ void nt_game_draw(const NtGame *game, NtGameDrawFn draw, void *user)
             if (p->active && p->visible) draw(user, NT_GAME_DRAW_PICKUP, name,
                 NT_GAME_STATE_IDLE, p->x, p->y, (float)p->ammo_type, p->image_index);
         }
-    }
-    for (i = 0; i < NT_GAME_CORPSE_CAPACITY; ++i) {
-        const NtGameCorpse *corpse = &game->corpse_storage[i];
-        if (corpse->active) draw(user, NT_GAME_DRAW_CORPSE, corpse->name,
-            NT_GAME_STATE_DEAD, corpse->x, corpse->y, 0.0f,
-            corpse->image_index);
     }
     /* Foreground explosions pass: ALWAYS draw explosions ON TOP of all entities, pickups, and corpses! */
     for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i) {

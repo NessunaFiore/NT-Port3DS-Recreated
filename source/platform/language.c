@@ -10,7 +10,7 @@ const NtLanguageTextEntry nt_language_text[NT_TEXT_COUNT] = {
     { "A reinicia nivel", "A restart level" },
     { "Seleccion de modo", "Select mode" },
     { "Iniciar partida", "Start game" },
-    { "Mapa de enemigos", "Enemy debug map" },
+    { "Mapa debug", "Debug map" },
     { "L/R cambia enemigo", "L/R change enemy" },
     { "X reinicia celda", "X reset cell" },
     { "MAPA DEBUG", "DEBUG MAP" },

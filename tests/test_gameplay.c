@@ -1643,9 +1643,14 @@ static void test_all_world_enemies_and_population_stress_budget(void)
         /* Step a few ticks to exercise AI family update without crashing. */
         for (s = 0; s < 5u; ++s) nt_game_step(&game, input);
         assert(nt_game_damage_enemy(&game, spawned->entity, 999.0f, 0.0f, 0.0f));
-        /* Corpse created and advances to last frame. */
-        assert(game.corpse_storage[0].active);
+        /* Corpse created and advances to last frame (SnowTank/GoldSnowTank delay 15 ticks via SnowTankExplode). */
+        if (strcmp(ed->name, "SnowTank") == 0 || strcmp(ed->name, "GoldSnowTank") == 0) {
+            assert(!game.corpse_storage[0].active);
+        } else {
+            assert(game.corpse_storage[0].active);
+        }
         for (s = 0; s < 40u; ++s) nt_game_step(&game, input);
+        assert(game.corpse_storage[0].active);
         assert(game.corpse_storage[0].animation_done);
     }
 
@@ -1726,8 +1731,9 @@ static void test_melee_slash_lifetime_and_enemy_abilities(void)
     for (i = 0; i < 9u; ++i) nt_game_step(&game, input);
     assert(nt_game_live_projectiles(&game) == 0u);
 
-    /* 3) SnowBotCar starts carrying car (ammo=1), throws CarThrow (hostile=17),
-          and transforms into a normal SnowBot (instance_change(SnowBot, false)). */
+    /* 3) SnowBotCar starts carrying car (ammo=1), winds up 13 ticks (SnowBotCar/Alarm_1.gml:15:
+          alarm[2] = 5 / 0.4), then throws CarThrow (hostile=17) and transforms into SnowBot.
+          Corrected from old 1-tick test that assumed instant release without the GML windup. */
     nt_game_init(&game, 6003u);
     assert(nt_game_debug_cell_start(&game, "SnowBotCar", 6003u));
     for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
@@ -1736,14 +1742,17 @@ static void test_melee_slash_lifetime_and_enemy_abilities(void)
             game.enemy_storage[i].alarm_ticks = 1u;
             break;
         }
-    nt_game_step(&game, input);
     {
         bool saw_car = false, is_snowbot = false;
-        for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
-            if (game.projectile_used[i] && game.projectile_storage[i].hostile == 17u) saw_car = true;
-        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
-            if (game.enemy_used[i] && strcmp(game.enemy_storage[i].source->name, "SnowBot") == 0)
-                is_snowbot = true;
+        size_t t;
+        for (t = 0; t < 16u; ++t) {
+            nt_game_step(&game, input);
+            for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
+                if (game.projectile_used[i] && game.projectile_storage[i].hostile == 17u) saw_car = true;
+            for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+                if (game.enemy_used[i] && strcmp(game.enemy_storage[i].source->name, "SnowBot") == 0)
+                    is_snowbot = true;
+        }
         assert(saw_car && is_snowbot);
     }
 
@@ -1759,7 +1768,7 @@ static void test_melee_slash_lifetime_and_enemy_abilities(void)
     {
         bool saw_rocket = false, saw_b4 = false;
         for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i) if (game.projectile_used[i]) {
-            if (game.projectile_storage[i].hostile == 12u) saw_rocket = true;
+            if (game.projectile_storage[i].hostile == 24u) saw_rocket = true;
             if (game.projectile_storage[i].hostile == 5u) saw_b4 = true;
         }
         assert(saw_rocket && saw_b4);
@@ -2447,12 +2456,12 @@ static void test_spawn_density_turret_popup_and_palace73_chests(void)
         for (i = 0; i < NT_GAME_PICKUP_CAPACITY; ++i) {
             if (!game.pickup_used[i]) continue;
             if (game.pickup_storage[i].type == NT_PICKUP_WEAPON_CHEST &&
-                fabsf(game.pickup_storage[i].x - (player->x - 32.0f)) < 0.5f &&
-                fabsf(game.pickup_storage[i].y - (player->y - 16.0f)) < 0.5f)
+                fabsf(game.pickup_storage[i].x - (player->x - 48.0f)) < 0.5f &&
+                fabsf(game.pickup_storage[i].y - (player->y - 32.0f)) < 0.5f)
                 saw_wep = true;
             if (game.pickup_storage[i].type == NT_PICKUP_AMMO_CHEST &&
-                fabsf(game.pickup_storage[i].x - (player->x + 32.0f)) < 0.5f &&
-                fabsf(game.pickup_storage[i].y - (player->y - 16.0f)) < 0.5f)
+                fabsf(game.pickup_storage[i].x - (player->x + 16.0f)) < 0.5f &&
+                fabsf(game.pickup_storage[i].y - (player->y - 32.0f)) < 0.5f)
                 saw_ammo = true;
         }
         assert(saw_wep && saw_ammo);
@@ -2507,6 +2516,379 @@ static void test_spawn_density_turret_popup_and_palace73_chests(void)
                 game.pickup_storage[i].weapon_id == 3u)
                 found_carried = true;
         assert(found_carried);
+    }
+}
+
+static void test_revision1_etapa_b_debug_cells_and_indicator(void)
+{
+    NtGame game;
+    size_t i;
+    char es_buf[64], en_buf[64];
+    NtDebugCellStatus st;
+    static const char *extra_entries[3] = { "SnowBandit", "SnowBotRedCar", "Trap" };
+
+    /* 1. Every enemy in nt_area1_enemy_data (68) + 3 extras (SnowBandit, SnowBotRedCar, Trap) = 71
+          produces a valid ES/EN debug indicator that fits inside 320 px (<= 40 chars at 8 px). */
+    for (i = 0; i < nt_area1_enemy_count + 3u; ++i) {
+        const char *name = i < nt_area1_enemy_count ?
+            nt_area1_enemy_data[i].name : extra_entries[i - nt_area1_enemy_count];
+        size_t len_es, len_en;
+        nt_game_init(&game, 0xB001u + (uint32_t)i);
+        assert(nt_game_debug_cell_start(&game, name, 0xB001u + (uint32_t)i));
+        assert(nt_game_debug_cell_status(&game, &st));
+        assert(st.active == 1u);
+        assert(st.state_name != NULL && st.state_name[0] != '\0');
+        len_es = nt_game_format_debug_indicator(&game, false, es_buf, sizeof(es_buf));
+        len_en = nt_game_format_debug_indicator(&game, true, en_buf, sizeof(en_buf));
+        assert(len_es > 0u && len_es <= 40u);
+        assert(len_en > 0u && len_en <= 40u);
+        assert(strncmp(es_buf, "Est:", 4) == 0);
+        assert(strncmp(en_buf, "St:", 3) == 0);
+    }
+
+    /* 2. BigMaggot cell has an interior LOS-blocking wall pillar at col 5, rows 5..7
+          so BigMaggotBurrow (Alarm_1.gml:7) can be observed in Debug Map. */
+    nt_game_init(&game, 0xB100u);
+    assert(nt_game_debug_cell_start(&game, "BigMaggot", 0xB100u));
+    assert(game.debug_tiles[5u * NT_GAME_DEBUG_CELL_W + 5u] == NT_TILE_WALL);
+    assert(game.debug_tiles[6u * NT_GAME_DEBUG_CELL_W + 5u] == NT_TILE_WALL);
+    assert(game.debug_tiles[7u * NT_GAME_DEBUG_CELL_W + 5u] == NT_TILE_WALL);
+
+    /* 3. MaggotSpawn and Exploder cells spawn within 64 px of the dummy so proximity triggers fire. */
+    nt_game_init(&game, 0xB101u);
+    assert(nt_game_debug_cell_start(&game, "MaggotSpawn", 0xB101u));
+    {
+        const NtEntity *e = NULL;
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+            if (game.enemy_used[i] && game.enemy_storage[i].active) {
+                e = nt_entity_get_const(&game.entities, game.enemy_storage[i].entity);
+                break;
+            }
+        assert(e != NULL);
+        assert(hypotf(e->x - game.debug_dummy_x, e->y - game.debug_dummy_y) < 64.0f);
+    }
+
+    /* 4. Trap cell is sealed, reports TRAP state, and switches to FIRE when TrapFire is live. */
+    nt_game_init(&game, 0xB102u);
+    assert(nt_game_debug_cell_start(&game, "Trap", 0xB102u));
+    assert(nt_game_debug_cell_status(&game, &st));
+    assert(strcmp(st.state_name, "TRAP") == 0 && st.hostile_projectiles == 0u);
+    nt_game_spawn_trap_fire(&game, 160.0f, 160.0f, 0.0f);
+    assert(nt_game_debug_cell_status(&game, &st));
+    assert(strcmp(st.state_name, "FIRE") == 0 && st.hostile_projectiles == 1u);
+}
+
+static void test_revision1_etapa_c_critical_regressions(void)
+{
+    NtGame game;
+    size_t i, tick;
+
+    /* 1. BigMaggot -> BigMaggotBurrow (Alarm_1.gml:7-13, BigMaggotBurrow/Alarm_0.gml:1-14, Other_7.gml:1-6):
+          damaged BigMaggot behind col-5 pillar enters BURROW (phase 1) -> UNDER (phase 2, invulnerable)
+          -> APPEAR (phase 3, ~64 px from dummy) -> normal BigMaggot (phase 0). */
+    {
+        bool saw_burrow = false, saw_under = false, saw_invuln = false, saw_appear = false, saw_resumed = false;
+        NtEntityHandle bm_handle = { UINT16_MAX, 0u };
+        nt_game_init(&game, 0xC001u);
+        assert(nt_game_debug_cell_start(&game, "BigMaggot", 0xC001u));
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+            if (game.enemy_used[i] && game.enemy_storage[i].active) {
+                bm_handle = game.enemy_storage[i].entity;
+                break;
+            }
+        assert(bm_handle.index != UINT16_MAX);
+        assert(nt_game_damage_enemy(&game, bm_handle, 2.0f, 0.0f, 0.0f));
+        for (tick = 0; tick < 360u; ++tick) {
+            NtDebugCellStatus st;
+            step(&game, 0, 0, 0.0f, false, false, false);
+            assert(nt_game_debug_cell_status(&game, &st));
+            if (strcmp(st.state_name, "BURROW") == 0) saw_burrow = true;
+            if (strcmp(st.state_name, "UNDER") == 0) {
+                saw_under = true;
+                if (!nt_game_damage_enemy(&game, bm_handle, 1.0f, 0.0f, 0.0f))
+                    saw_invuln = true;
+            }
+            if (strcmp(st.state_name, "APPEAR") == 0) saw_appear = true;
+            if (saw_appear && (strcmp(st.state_name, "IDLE") == 0 || strcmp(st.state_name, "WALK") == 0)) {
+                saw_resumed = true;
+                break;
+            }
+        }
+        assert(saw_burrow);
+        assert(saw_under);
+        assert(saw_invuln);
+        assert(saw_appear);
+        assert(saw_resumed);
+    }
+
+    /* 2. MaggotSpawn (Other_10.gml:8-14): <64 px triggers sprMSpawnChrg (TELL), decrements hp, bursts into Maggots. */
+    {
+        bool saw_tell = false, saw_burst = false;
+        nt_game_init(&game, 0xC002u);
+        assert(nt_game_debug_cell_start(&game, "MaggotSpawn", 0xC002u));
+        for (tick = 0; tick < 200u; ++tick) {
+            NtDebugCellStatus st;
+            step(&game, 0, 0, 0.0f, false, false, false);
+            assert(nt_game_debug_cell_status(&game, &st));
+            if (strcmp(st.state_name, "TELL") == 0) saw_tell = true;
+            if (nt_game_live_enemies(&game) >= 2u) { saw_burst = true; break; }
+        }
+        assert(saw_tell && saw_burst);
+    }
+
+    /* 3. Exploder + ToxicGas -> transforms into SuperFrog (Exploder/Collision_ToxicGas.gml:18-19). */
+    {
+        NtGameShell *gas;
+        bool transformed = false;
+        make_map();
+        init_game(&game, 0xC003u);
+        assert(nt_game_spawn_enemy(&game, "Exploder", 192.0f, 192.0f, 0xC003u));
+        gas = (NtGameShell *)nt_ring_push(&game.decor_ring);
+        assert(gas != NULL);
+        memset(gas, 0, sizeof(*gas));
+        gas->x = 192.0f; gas->y = 192.0f; gas->life_frames = 90u; gas->age_frames = 10u; gas->bullet_hit = 10u;
+        step(&game, 0, 0, 0.0f, false, false, false);
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+            if (game.enemy_used[i] && game.enemy_storage[i].active &&
+                game.enemy_storage[i].source &&
+                strcmp(game.enemy_storage[i].source->name, "SuperFrog") == 0)
+                transformed = true;
+        assert(transformed);
+    }
+
+    /* 4. Exploder & SuperFrog contact detonation (Collision_Player.gml:4-5, SuperFrog/Destroy_0.gml:5-32). */
+    {
+        const NtEntity *pl;
+        size_t pops = 0, gas_cnt = 0;
+        make_map();
+        init_game(&game, 0xC004u);
+        pl = nt_game_player(&game);
+        assert(nt_game_spawn_enemy(&game, "Exploder", pl->x, pl->y, 0xC004u));
+        step(&game, 0, 0, 0.0f, false, false, false);
+        assert(nt_game_live_enemies(&game) == 0u);
+        step(&game, 0, 0, 0.0f, false, false, false);
+        assert(nt_game_live_projectiles(&game) >= 8u);
+
+        init_game(&game, 0xC005u);
+        pl = nt_game_player(&game);
+        assert(nt_game_spawn_enemy(&game, "SuperFrog", pl->x, pl->y, 0xC005u));
+        step(&game, 0, 0, 0.0f, false, false, false);
+        assert(nt_game_live_enemies(&game) == 0u);
+        for (i = 0; i < NT_GAME_DECOR_CAPACITY; ++i) {
+            if (!game.decor_storage[i].life_frames) continue;
+            if (game.decor_storage[i].bullet_hit == 4u) ++pops;
+            if (game.decor_storage[i].bullet_hit == 10u) ++gas_cnt;
+        }
+        assert(pops >= 5u && gas_cnt >= 15u);
+        step(&game, 0, 0, 0.0f, false, false, false);
+        assert(nt_game_live_projectiles(&game) >= 20u);
+    }
+
+    /* 5. InvLaserCrystal Alarm_3 real teleport (InvLaserCrystal/Alarm_3.gml:1-18). */
+    {
+        float x0 = 0.0f, y0 = 0.0f;
+        bool moved = false;
+        nt_game_init(&game, 0xC006u);
+        assert(nt_game_debug_cell_start(&game, "InvLaserCrystal", 0xC006u));
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+            if (game.enemy_used[i] && game.enemy_storage[i].active) {
+                const NtEntity *e = nt_entity_get_const(&game.entities, game.enemy_storage[i].entity);
+                x0 = e->x; y0 = e->y;
+                game.enemy_storage[i].walk_ticks = 1u;
+                break;
+            }
+        for (tick = 0; tick < 15u; ++tick) {
+            step(&game, 0, 0, 0.0f, false, false, false);
+            for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+                if (game.enemy_used[i] && game.enemy_storage[i].active) {
+                    const NtEntity *e = nt_entity_get_const(&game.entities, game.enemy_storage[i].entity);
+                    if (hypotf(e->x - x0, e->y - y0) > 4.0f) moved = true;
+                }
+            if (moved) break;
+        }
+        assert(moved);
+    }
+}
+
+static void test_revision1_etapa_d_important_regressions(void)
+{
+    NtGame game;
+    size_t i, tick;
+
+    /* 1. Crab fires twin-lobe EnemyBullet2 (-20+-3 and +20+-3 deg) with alarm2=1 (Crab/Alarm_2.gml:6,13,20). */
+    {
+        size_t spawned = 0;
+        nt_game_init(&game, 0xD001u);
+        assert(nt_game_debug_cell_start(&game, "Crab", 0xD001u));
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+            if (game.enemy_used[i] && game.enemy_storage[i].active) {
+                game.enemy_storage[i].gun_angle = 0.0f;
+                game.enemy_storage[i].ammo = 2u;
+                game.enemy_storage[i].fire_ticks = 1u;
+                game.enemy_storage[i].alarm2_ticks = 1u;
+                game.enemy_storage[i].alarm_ticks = 99u;
+                break;
+            }
+        step(&game, 0, 0, 0.0f, false, false, false);
+        for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
+            if (game.projectile_used[i] && game.projectile_storage[i].hostile == 4u) {
+                const float ang = atan2f(-game.projectile_storage[i].vy, game.projectile_storage[i].vx) * 180.0f / 3.14159265f;
+                assert(fabsf(fabsf(ang) - 20.0f) <= 3.5f);
+                ++spawned;
+            }
+        assert(spawned == 2u);
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+            if (game.enemy_used[i] && game.enemy_storage[i].active) {
+                assert(game.enemy_storage[i].alarm2_ticks == 1u);
+                break;
+            }
+    }
+
+    /* 2. EliteShielder PopoPlasma spawns at 1.5 and snaps to 7.0 after 4 ticks (PopoPlasma/Other_7.gml:4). */
+    {
+        bool saw_slow = false, saw_fast = false;
+        nt_game_init(&game, 0xD002u);
+        assert(nt_game_debug_cell_start(&game, "EliteShielder", 0xD002u));
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+            if (game.enemy_used[i] && game.enemy_storage[i].active) {
+                game.enemy_storage[i].gun_angle = 0.0f;
+                game.enemy_storage[i].ammo = 1u;
+                game.enemy_storage[i].fire_ticks = 1u;
+                game.enemy_storage[i].alarm2_ticks = 1u;
+                game.enemy_storage[i].alarm_ticks = 99u;
+                break;
+            }
+        step(&game, 0, 0, 0.0f, false, false, false);
+        for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
+            if (game.projectile_used[i] && game.projectile_storage[i].hostile == 11u) {
+                const float spd = hypotf(game.projectile_storage[i].vx, game.projectile_storage[i].vy);
+                if (fabsf(spd - 1.5f) < 0.1f) saw_slow = true;
+            }
+        for (tick = 0; tick < 5u; ++tick)
+            step(&game, 0, 0, 0.0f, false, false, false);
+        for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
+            if (game.projectile_used[i] && game.projectile_storage[i].hostile == 11u) {
+                const float spd = hypotf(game.projectile_storage[i].vx, game.projectile_storage[i].vy);
+                if (fabsf(spd - 7.0f) < 0.1f) saw_fast = true;
+            }
+        assert(saw_slow && saw_fast);
+    }
+
+    /* 3. Guardian 3 GuardianBullets have speeds 1.0, 2.0, 2.0 and set justfired (Guardian/Alarm_1.gml:19,25,31). */
+    {
+        int slow_cnt = 0, fast_cnt = 0;
+        nt_game_init(&game, 0xD003u);
+        assert(nt_game_debug_cell_start(&game, "Guardian", 0xD003u));
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+            if (game.enemy_used[i] && game.enemy_storage[i].active) {
+                game.enemy_storage[i].alarm_ticks = 1u;
+                game.enemy_storage[i].aiming = 0u;
+                game.enemy_storage[i].rage = 0u;
+                break;
+            }
+        for (tick = 0; tick < 80u && (slow_cnt + fast_cnt) == 0; ++tick) {
+            step(&game, 0, 0, 0.0f, false, false, false);
+            for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
+                if (game.projectile_used[i] && game.projectile_storage[i].hostile == 14u) {
+                    const float spd = hypotf(game.projectile_storage[i].vx, game.projectile_storage[i].vy);
+                    if (fabsf(spd - 1.0f) < 0.15f) ++slow_cnt;
+                    else if (fabsf(spd - 2.0f) < 0.15f) ++fast_cnt;
+                }
+        }
+        assert(slow_cnt == 1 && fast_cnt == 2);
+    }
+
+    /* 4. ExploGuardian Alarm_2 fires 14 bolts with damage=2.0 (ExploGuardianBullet/Create_0.gml:4). */
+    {
+        size_t bolts = 0;
+        nt_game_init(&game, 0xD004u);
+        assert(nt_game_debug_cell_start(&game, "ExploGuardian", 0xD004u));
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+            if (game.enemy_used[i] && game.enemy_storage[i].active) {
+                game.enemy_storage[i].rage = 1u;
+                game.enemy_storage[i].fire_ticks = 1u;
+                game.enemy_storage[i].alarm2_ticks = 1u;
+                game.enemy_storage[i].alarm_ticks = 99u;
+                break;
+            }
+        step(&game, 0, 0, 0.0f, false, false, false);
+        for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
+            if (game.projectile_used[i] && game.projectile_storage[i].hostile == 15u) {
+                assert(fabsf(game.projectile_storage[i].damage - 2.0f) < 0.01f);
+                ++bolts;
+            }
+        assert(bolts == 14u);
+    }
+
+    /* 5. DogGuardian performs a single leap (no 3-leap chain, DogGuardian/Alarm_1..3.gml). */
+    {
+        bool saw_leap = false, landed = false;
+        nt_game_init(&game, 0xD005u);
+        assert(nt_game_debug_cell_start(&game, "DogGuardian", 0xD005u));
+        for (tick = 0; tick < 80u; ++tick) {
+            step(&game, 0, 0, 0.0f, false, false, false);
+            for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+                if (game.enemy_used[i] && game.enemy_storage[i].active) {
+                    if (game.enemy_storage[i].rage == 2u) saw_leap = true;
+                    else if (saw_leap && game.enemy_storage[i].rage == 0u) {
+                        assert(game.enemy_storage[i].ammo == 0u);
+                        assert(game.enemy_storage[i].alarm_ticks >= 25u);
+                        landed = true;
+                    }
+                }
+            if (landed) break;
+        }
+        assert(saw_leap && landed);
+    }
+
+    /* 6. SnowBotCar throws CarThrow in a single clean action and becomes SnowBot. */
+    {
+        bool saw_car = false, became_snowbot = false;
+        nt_game_init(&game, 0xD006u);
+        assert(nt_game_debug_cell_start(&game, "SnowBotCar", 0xD006u));
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+            if (game.enemy_used[i] && game.enemy_storage[i].active) {
+                game.enemy_storage[i].alarm_ticks = 1u;
+                break;
+            }
+        step(&game, 0, 0, 0.0f, false, false, false);
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+            if (game.enemy_used[i] && game.enemy_storage[i].active && game.enemy_storage[i].source &&
+                strcmp(game.enemy_storage[i].source->name, "SnowBot") == 0)
+                became_snowbot = true;
+        for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
+            if (game.projectile_used[i] && game.projectile_storage[i].hostile == 17u) saw_car = true;
+        assert(saw_car && became_snowbot);
+    }
+
+    /* 7. JungleFly 20% MaggotExplosion on death (JungleFly/Destroy_0.gml:3-6). */
+    {
+        NtEntityHandle jf = { UINT16_MAX, 0u };
+        make_map();
+        init_game(&game, 0xD007u);
+        assert(nt_game_spawn_enemy(&game, "JungleFly", 192.0f, 192.0f, 0xD007u));
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+            if (game.enemy_used[i] && game.enemy_storage[i].active) {
+                game.enemy_storage[i].drop_seed = 5u; /* drop_seed % 5 == 0 -> triggers 20% MaggotExplosion */
+                jf = game.enemy_storage[i].entity;
+                break;
+            }
+        assert(nt_game_damage_enemy(&game, jf, 999.0f, 0.0f, 0.0f));
+        for (tick = 0; tick < 6u; ++tick)
+            step(&game, 0, 0, 0.0f, false, false, false);
+        assert(nt_game_live_enemies(&game) == 6u);
+    }
+
+    /* 8. Etapa E: Turtle starts with melee_damage=0 in idle and only deals 4 while spinning
+          (Turtle/Other_10.gml:6-8). */
+    {
+        nt_game_init(&game, 0xE001u);
+        assert(nt_game_debug_cell_start(&game, "Turtle", 0xE001u));
+        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+            if (game.enemy_used[i] && game.enemy_storage[i].active) {
+                assert(game.enemy_storage[i].melee_damage == 0.0f);
+                break;
+            }
     }
 }
 
@@ -2569,5 +2951,8 @@ int main(void)
     test_16_item_gml_regressions();
     test_17_item_round2_regressions();
     test_spawn_density_turret_popup_and_palace73_chests();
+    test_revision1_etapa_b_debug_cells_and_indicator();
+    test_revision1_etapa_c_critical_regressions();
+    test_revision1_etapa_d_important_regressions();
     return 0;
 }

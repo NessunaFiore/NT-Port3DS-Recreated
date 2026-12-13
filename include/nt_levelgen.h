@@ -36,6 +36,8 @@ typedef struct NtLevelGenResult {
     uint16_t maker_peak, frames;
     int16_t area_id;
     uint8_t subarea;
+    uint16_t struct_x0, struct_y0; /* Crib lowx/lowy, Vault altar cx/cy, Palace 7-3 origin */
+    uint16_t struct_x1, struct_y1; /* Crib highx/highy */
 } NtLevelGenResult;
 
 /* Tiles use 0=void, 1=floor, 2=wall; candidate_flags is one byte per cell. */
