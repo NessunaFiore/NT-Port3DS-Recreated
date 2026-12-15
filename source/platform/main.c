@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "nt3ds_input.h"
 #include "nt_area_atlases.h"
 #include "nt_area_params.h"
 #include "nt_levelgen.h"
@@ -2888,9 +2889,9 @@ int main(void)
     char peak_cpu_cause[24] = "none", peak_gpu_cause[24] = "none";
     u64 fps_window = 0, previous_tick, log_window = 0;
     FILE *log_file;
-    Result romfs_result, irrst_result;
+    Result romfs_result;
     gfxInitDefault();
-    irrst_result = irrstInit();
+    nt3ds_input_init();
     if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) { gfxExit(); return 1; }
     if (!C2D_Init(C2D_DEFAULT_MAX_OBJECTS * 2)) { C3D_Fini(); gfxExit(); return 1; }
     romfs_result = romfsInit();
@@ -2929,10 +2930,7 @@ int main(void)
         const char *frame_cause = "normal";
         const bool in_normal_run = g_language_confirmed && g_start_mode_confirmed &&
             !g_debug_map_mode && !g_gallery_mode && !g_char_select_mode && !g_debug_run_mode;
-        hidScanInput();
-        down = hidKeysDown();
-        held = hidKeysHeld();
-        hidCircleRead(&circle);
+        nt3ds_input_poll(&down, &held, &circle, &cstick, &touch);
         memset(&cstick, 0, sizeof(cstick));
         hidCstickRead(&cstick);
         hidTouchRead(&touch);
@@ -2959,9 +2957,9 @@ int main(void)
         raw_input.touch_active = (held & KEY_TOUCH) != 0;
         raw_input.touch_x = (float)touch.px; raw_input.touch_y = (float)touch.py;
         if (in_normal_run) {
-            /* Normal Run remapping: R=Fire, A=Pickup, B=Swap weapon, SELECT=Pause, START=Menu. */
-            raw_input.fire_held = (held & KEY_R) != 0;
-            if (down & KEY_R) { raw_input.fire_pressed = true; pending_fire = true; }
+            const u32 FIRE_KEYS = KEY_R | KEY_ZR;
+            raw_input.fire_held = (held & FIRE_KEYS) != 0;
+            if (down & FIRE_KEYS) { raw_input.fire_pressed = true; pending_fire = true; }
             if (down & KEY_A) {
                 raw_input.pickup_pressed = true; pending_pickup = true;
                 if (g_game.game_over) pending_fire = true;
@@ -2982,9 +2980,10 @@ int main(void)
             }
         } else {
             size_t binding;
+            const u32 down_t = (down & KEY_ZR) ? (down | KEY_R) : down;
             raw_input.fire_held = (held & KEY_A) != 0;
             for (binding = 0; binding < NT_CONTROL_TABLE_COUNT; ++binding) {
-                if ((down & NT_CONTROL_TABLE[binding].key) != NT_CONTROL_TABLE[binding].key) continue;
+                if ((down_t & NT_CONTROL_TABLE[binding].key) != NT_CONTROL_TABLE[binding].key) continue;
                 switch (NT_CONTROL_TABLE[binding].action) {
                 case NT_CONTROL_FIRE: raw_input.fire_pressed = true; pending_fire = true; break;
                 case NT_CONTROL_PICKUP:
@@ -3508,7 +3507,7 @@ int main(void)
     C2D_Fini();
     C3D_Fini();
     if (R_SUCCEEDED(romfs_result)) romfsExit();
-    if (R_SUCCEEDED(irrst_result)) irrstExit();
+    nt3ds_input_exit();
     gfxExit();
     return 0;
 }
