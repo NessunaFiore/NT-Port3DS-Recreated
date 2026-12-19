@@ -860,11 +860,18 @@ static void test_bullet_wall_destroy_spawns_animated_hit_fx(void)
     for (tick = 0; tick < 30u && nt_game_live_projectiles(&game); ++tick)
         step(&game, 0, 0, 0, false, false, false);
     assert(nt_game_live_projectiles(&game) == 0u);
-    for (i = 0; i < NT_GAME_DECOR_CAPACITY; ++i)
-        if (game.decor_storage[i].bullet_hit &&
-            game.decor_storage[i].age_frames < game.decor_storage[i].life_frames)
-            ++effects;
-    assert(effects == 1u); /* projectile/Destroy_0.gml:1; scrBulletHitFX.gml:3-10 */
+    {
+        unsigned hit_fx = 0u, dust_fx = 0u;
+        for (i = 0; i < NT_GAME_DECOR_CAPACITY; ++i) {
+            if (game.decor_storage[i].age_frames >= game.decor_storage[i].life_frames) continue;
+            if (game.decor_storage[i].bullet_hit == 1u) ++hit_fx;
+            else if (game.decor_storage[i].bullet_hit == 19u) ++dust_fx;
+        }
+        /* projectile/Destroy_0.gml:1 (BulletHit) + Bullet1/Collision_Wall.gml:5 (Dust). */
+        assert(hit_fx == 1u);
+        assert(dust_fx == 1u);
+        (void)effects;
+    }
 }
 
 static void test_bullet2_is_destroyed_when_fade_sprite_activates(void)
@@ -1560,7 +1567,9 @@ static void test_chest_variants_progression_and_debug_mimic_tell(void)
     for (i = 0; i < NT_GAME_PICKUP_CAPACITY; ++i)
         if (game.pickup_used[i] && game.pickup_storage[i].type == NT_PICKUP_WEAPON) {
             ++weapons_found;
-            assert(game.pickup_storage[i].has_ammo == 1u);
+            /* Player/Collision_WepPickup.gml:90-105: chest opened directly under player immediately
+               grants 2x first-touch ammo and clears has_ammo (old test asserted has_ammo==1u). */
+            assert(game.pickup_storage[i].has_ammo == 0u);
         }
     assert(weapons_found == 3u);
 
@@ -1902,7 +1911,8 @@ static void test_etapa_h_characters_and_ratking_poponade(void)
         nt_game_set_level(&game, map, W, H, 2u, 2u);
         assert(nt_game_spawn_level_chests(&game, cflags, CELLS, 7u, 3u, 3u, 0u, 7004u) == 2u);
         assert(nt_game_spawn_area_population(&game, cflags, CELLS, W, 7, 3u, 3u, 0u, 7004u));
-        assert(nt_game_logical_enemies(&game) == 0u);
+        /* Hito 10+: Palace 7-3 suppresses normal enemies (0 live_enemies) and spawns 1 boss (Nothing). */
+        assert(nt_game_live_enemies(&game) == 0u && nt_game_live_bosses(&game) == 1u);
 
         nt_game_init(&game, 7005u);
         nt_game_set_level(&game, map, W, H, 2u, 2u);

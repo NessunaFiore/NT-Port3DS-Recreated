@@ -125,10 +125,14 @@ static void test_scorch_debris_and_projectile_release(void) {
     s_wp.bones_count = 1u;
     s_wp.bones[0].x = 100.0f;
     s_wp.bones[0].y = 100.0f;
-    nt_world_props_on_terrain_destroyed(&s_wp, 100.0f, 100.0f, 24.0f, 42u);
-    assert(s_wp.scorch_ring.count == 1u);
+    /* Non-explosive wall destruction (Hammerhead/PortalClear) leaves Debris but NO Scorch! */
+    nt_world_props_on_terrain_destroyed(&s_wp, 100.0f, 100.0f, 24.0f, 41u, false);
+    assert(s_wp.scorch_ring.count == 0u);
     assert(s_wp.debris_ring.count >= 4u);
     assert(s_wp.bones_count == 0u);
+    /* Real Explosion leaves Scorch (Explosion/Create_0.gml:35-37) */
+    nt_world_props_on_terrain_destroyed(&s_wp, 100.0f, 100.0f, 24.0f, 42u, true);
+    assert(s_wp.scorch_ring.count == 1u);
 
     /* Fire a shot and verify nt_game_destroy_projectile releases it cleanly (no frozen bullet) */
     memset(s_tiles, NT_TILE_FLOOR, sizeof(s_tiles));

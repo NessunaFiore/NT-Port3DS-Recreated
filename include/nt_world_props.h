@@ -72,6 +72,7 @@ typedef struct NtWorldProps {
     uint16_t top_decal_count;
 
     bool has_carpet;
+    bool throne_generators_active;
     float carpet_x, carpet_y;
 } NtWorldProps;
 
@@ -79,6 +80,7 @@ typedef struct NtPropHitResult {
     bool hit;
     bool destroyed;
     NtPropDestroyEffect fx;
+    uint16_t raddrop;
     float x, y;
 } NtPropHitResult;
 
@@ -108,15 +110,20 @@ bool nt_world_props_blocks_circle(const NtWorldProps *wp,
     float x, float y, float radius);
 
 /*
- * Called when terrain is destroyed (Etapa E): records a Scorch decal (sprScorchTop),
- * emits rock Debris (sprDebris<area>) into NtRing, and clears Bones/TopDecals
- * overlapping the destroyed area (Bones/Collision_FloorExplo.gml, TopPot/Collision_FloorExplo.gml).
+ * Called when terrain is destroyed (Etapa E): emits rock Debris (sprDebris<area>)
+ * into NtRing, clears Bones/TopDecals overlapping the destroyed area
+ * (Bones/Collision_FloorExplo.gml, TopPot/Collision_FloorExplo.gml), and records
+ * a Scorch decal (sprScorchmark) ONLY when leave_scorch is true
+ * (Explosion/Create_0.gml:35-37; scrWallDestroy.gml:9 does NOT create Scorch).
  */
 void nt_world_props_on_terrain_destroyed(NtWorldProps *wp,
-    float x, float y, float radius, uint32_t seed);
+    float x, float y, float radius, uint32_t seed, bool leave_scorch);
 
 /* Removes any spawned props within radius of (x, y) (e.g. to prevent overlapping chests). */
 void nt_world_props_clear_near(NtWorldProps *wp, float x, float y, float radius);
+
+/* Removes TopPot/TopDecal within radius of PortalClear (GenCont/Destroy_0.gml:105-110, <= 20px). */
+void nt_world_props_clear_top_decals_near(NtWorldProps *wp, float x, float y, float radius);
 
 /* Populates ONLY destructible props for area_id in a spaced row/grid for Debug Map Props mode. */
 unsigned nt_world_props_populate_debug_area(NtWorldProps *wp,
@@ -133,5 +140,22 @@ void nt_world_props_populate_fixed_structures(NtWorldProps *wp,
     float start_x, float start_y,
     uint16_t struct_x0, uint16_t struct_y0,
     uint16_t struct_x1, uint16_t struct_y1, uint32_t seed);
+
+/*
+ * Vault (100): places the 2 VaultStatue instances at their exact 128px carved 5x5 rooms
+ * (CrownPickup/Create_0.gml:41-50, VaultStatue/Create_0.gml:18-51).
+ * Labs (6): spawns Server (90%) / Terminal (10%) on NT_CANDIDATE_SERVER corner cells
+ * marked by scrMakeFloor.gml:297-302.
+ */
+void nt_world_props_populate_vault_statues(NtWorldProps *wp,
+    const uint16_t *sx, const uint16_t *sy, uint8_t count, float altar_x);
+void nt_world_props_populate_labs_servers(NtWorldProps *wp,
+    const uint8_t *candidate_flags, uint16_t width, uint16_t height,
+    float start_x, float start_y, uint32_t seed);
+
+/* Melting Corpse Explosion: pops all destroyed props leaving a dead sprite inside [cx+-hw, cy+-hh]. */
+unsigned nt_world_props_explode_dead_in_rect(NtWorldProps *wp,
+    float cx, float cy, float hw, float hh,
+    void (*on_explode)(void *user, float x, float y), void *user);
 
 #endif

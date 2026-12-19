@@ -37,16 +37,20 @@ const NtPropDef nt_prop_defs[] = {
     { "SnowMan",              5,   true,  10, 10.0f, -14,  15, -14,  15, NT_PROP_FX_SPAWN_SNOWBANDITS,"sprSnowMan",           "sprSnowManHurt",        "sprSnowManDead" },
     { "FrozenCar",            5,   true,  20, 13.0f, -16,  15, -11,   9, NT_PROP_FX_EXPLOSION,       "sprFrozenCar",          "sprFrozenCarHurt",      "sprScorchmark" },
     { "SodaMachine",          5,   true,  24, 11.0f, -15,  13, -15,  15, NT_PROP_FX_DEBRIS_SODA,     "sprSodaMachine",        "sprSodaMachineHurt",    "sprSodaMachineDead" },
+    { "NewsStand",            5,   true,  24, 11.0f, -15,  13, -15,  15, NT_PROP_FX_DEBRIS_SODA,     "sprNewsStand",          "sprNewsStandHurt",      "sprNewsStandDead" },
     { "StreetLight",          5,   true,   5,  7.0f, -12,  11, -12,  11, NT_PROP_FX_NONE,            "sprStreetLight",        "sprStreetLightHurt",    "sprStreetLightDead" },
     { "Hydrant",              5,   true,   5,  7.0f,  -8,   8, -10,  10, NT_PROP_FX_NONE,            "sprHydrant",            "sprHydrantHurt",        "sprHydrantDead" },
+    { "Icicle",               5,   true,   5,  7.0f,  -8,   8, -10,  10, NT_PROP_FX_DEBRIS_DUST,     "sprIcicle",             "sprIcicleHurt",         "sprIcicleDead" },
     /* Area 6: Labs */
     { "Tube",                 6,   true,   2,  8.0f, -11,  11, -16,  15, NT_PROP_FX_NONE,            "sprTube",               "sprTubeHurt",           "sprTubeDead" },
     { "MutantTube",           6,   true,  24, 10.0f, -11,  11, -16,  15, NT_PROP_FX_SPAWN_FREAKS,    "sprMutantTube",         "sprMutantTubeHurt",     "sprMutantTubeDead" },
+    { "Server",               6,   true,  10, 10.0f, -10,   9, -15,  12, NT_PROP_FX_DEBRIS_DUST,     "sprServer",             "sprServerHurt",         "sprServerDead" },
+    { "Terminal",             6,   true,   6,  9.0f,  -9,   8, -14,  10, NT_PROP_FX_DEBRIS_DUST,     "sprTerminal",           "sprTerminalHurt",       "sprTerminalDead" },
     /* Area 7: Palace */
     { "Pillar",               7,   true,  70, 11.0f, -16,  15, -26,  12, NT_PROP_FX_NONE,            "sprNuclearPillar",      "sprNuclearPillarHurt",  "sprNuclearPillarDead" },
     { "SmallGenerator",       7,   true,  40, 11.0f, -16,  13, -16,  15, NT_PROP_FX_GREEN_EXPLOSION, "sprSmallGenerator",     "sprSmallGeneratorHurt", "sprSmallGeneratorDead" },
     { "ThroneStatue",         7,   false, 1000, 14.0f, -8,  7, -18,  13, NT_PROP_FX_NONE,            "sprThroneStatue",       "sprThroneStatue",       "sprThroneStatueDead" },
-    { "BigGeneratorInactive", 7,   false, 2500, 14.0f,-28, 55, -31,  63, NT_PROP_FX_NONE,            "sprBigGeneratorInactive","sprBigGeneratorInactive","sprBigGeneratorDead" },
+    { "BigGeneratorInactive", 7,   true,  200, 14.0f,-28, 55, -31,  63, NT_PROP_FX_GREEN_EXPLOSION, "sprBigGenerator",         "sprBigGeneratorHurt",    "sprBigGeneratorDead" },
     /* Area 100: Crown Vault */
     { "Torch",               100,  true,  20,  8.0f,  -6,   5,  -8,   8, NT_PROP_FX_NONE,            "sprTorch",              "sprTorchHurt",          "sprTorchDead" },
     { "CrownPed",            100,  false, 1000, 16.0f,-31, 30, -31,  30, NT_PROP_FX_NONE,            "sprCrownPedIdle",       "sprCrownPedIdle",       "sprCrownPedIdle" },
@@ -55,6 +59,7 @@ const NtPropDef nt_prop_defs[] = {
     /* Area 101: Oasis */
     { "Anchor",              101,  true,  50, 14.0f, -20,  19, -17,  18, NT_PROP_FX_DEBRIS_DUST,     "sprAnchor",             "sprAnchorHurt",         "sprAnchorDead" },
     { "WaterPlant",          101,  true,   2,  8.0f,  -5,   4,  -9,   7, NT_PROP_FX_NONE,            "sprWaterPlant",         "sprWaterPlantHurt",     "sprWaterPlantDead" },
+    { "Coral",               101,  true,   2,  8.0f,  -8,   7,  -8,   7, NT_PROP_FX_NONE,            "sprCoral",              "sprCoral",              "sprCoral" },
     { "OasisBarrel",         101,  true,   2,  8.0f,  -7,   7,  -2,  10, NT_PROP_FX_NONE,            "sprOasisBarrel",        "sprOasisBarrelHurt",    "sprOasisBarrelDead" },
     { "WaterMine",           101,  true,  20, 10.0f, -10,  10, -22,  11, NT_PROP_FX_WATER_MINE,      "sprWaterMine",          "sprWaterMineHurt",      "sprWaterMineDead" },
     /* Area 102: Pizza Sewers */

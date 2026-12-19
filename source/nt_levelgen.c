@@ -169,10 +169,26 @@ static void create_fixed_layout(GenContext *ctx, int area_id, unsigned subarea,
 {
     int x, y;
     if (area_id == 106 && subarea == max_subarea) {
-        /* FloorMaker.Create: ten by ten grid, x offset from GML is snapped to tile cells. */
+        /* FloorMaker/Create_0.gml:37-81: 10x10 central arena + 4 side alcoves (N 4x2, S 4x2, W 2x4, E 2x4). */
         for (y = 0; y < 10; ++y)
             for (x = 0; x < 10; ++x)
                 (void)add_floor(ctx, origin_x - 5 + x, origin_y - y);
+        /* North alcove (4x2): x in [-2..+1], y in [-11..-10] */
+        for (y = -11; y <= -10; ++y)
+            for (x = -2; x <= 1; ++x)
+                (void)add_floor(ctx, origin_x + x, origin_y + y);
+        /* South alcove (4x2): x in [-2..+1], y in [+1..+2] */
+        for (y = 1; y <= 2; ++y)
+            for (x = -2; x <= 1; ++x)
+                (void)add_floor(ctx, origin_x + x, origin_y + y);
+        /* West alcove (2x4): x in [-7..-6], y in [-6..-3] */
+        for (y = -6; y <= -3; ++y)
+            for (x = -7; x <= -6; ++x)
+                (void)add_floor(ctx, origin_x + x, origin_y + y);
+        /* East alcove (2x4): x in [+5..+6], y in [-6..-3] */
+        for (y = -6; y <= -3; ++y)
+            for (x = 5; x <= 6; ++x)
+                (void)add_floor(ctx, origin_x + x, origin_y + y);
         return;
     }
     if (area_id == 7 && subarea == max_subarea) {
@@ -297,6 +313,8 @@ static void make_floor_pattern(GenContext *ctx, NtLevelGenMaker *maker,
     case 106:
         if (ctx->floor_count && ctx->floor_count % 8 == 0) {
             int dx;
+            /* scrMakeFloor.gml:148-167: step +64 (2 cells) before and after 5x5 ring */
+            add_maker_front_floor(ctx, maker);
             add_maker_front_floor(ctx, maker);
             x = maker->x; y = maker->y;
             for (dx = -2; dx <= 2; ++dx) {
@@ -307,6 +325,7 @@ static void make_floor_pattern(GenContext *ctx, NtLevelGenMaker *maker,
                 (void)add_floor(ctx, x + dx, y + 2);
                 (void)add_floor(ctx, x + dx, y - 2);
             }
+            add_maker_front_floor(ctx, maker);
             add_maker_front_floor(ctx, maker);
         } else if (gml_float(ctx, 3) < 1) add_around8(ctx, x, y);
         else {
@@ -322,8 +341,14 @@ static void make_floor_pattern(GenContext *ctx, NtLevelGenMaker *maker,
         }
         break;
     case 101:
+        /* scrMakeFloor.gml:197-207: 1x1 + 1/3 cardinal cross (4 neighbors, not 3x3 square) */
         (void)add_floor(ctx, x, y);
-        if (gml_float(ctx, 3) < 1) add_around8(ctx, x, y);
+        if (gml_float(ctx, 3) < 1) {
+            (void)add_floor(ctx, x - 1, y);
+            (void)add_floor(ctx, x + 1, y);
+            (void)add_floor(ctx, x, y - 1);
+            (void)add_floor(ctx, x, y + 1);
+        }
         break;
     case 104:
         if (ctx->floor_count < 4) add_around8(ctx, x, y);
@@ -419,11 +444,19 @@ static void make_floor_pattern(GenContext *ctx, NtLevelGenMaker *maker,
     if (abs(trn) == 90 && area == 6 && gml_float(ctx, 2) < 1) {
         add_around8(ctx, maker->x, maker->y);
         if (gml_float(ctx, 3) < 1) {
+            /* scrMakeFloor.gml:297-302: mark up to 4 corner cells for Server props (75% each) */
             int corner;
-            for (corner = 0; corner < 4; ++corner)
-                if (gml_float(ctx, 4) < 3)
-                    (void)add_floor(ctx, maker->x + ((corner & 1) ? 2 : 0),
-                        maker->y + ((corner & 2) ? 2 : 0));
+            for (corner = 0; corner < 4; ++corner) {
+                if (gml_float(ctx, 4) < 3) {
+                    int sx = maker->x + ((corner & 1) ? 1 : -1);
+                    int sy = maker->y + ((corner & 2) ? 1 : -1);
+                    if (sx > 0 && sy > 0 && sx < ctx->config->width - 1 && sy < ctx->config->height - 1) {
+                        size_t si = cell_index((uint16_t)sx, (uint16_t)sy, ctx->config->width);
+                        if (ctx->tiles[si] == NT_TILE_FLOOR)
+                            ctx->flags[si] |= NT_CANDIDATE_SERVER;
+                    }
+                }
+            }
         }
     }
     if ((trn == 180 || (abs(trn) == 90 && (area == 3 || area == 104))) &&
@@ -577,7 +610,9 @@ static uint32_t level_seed(const NtLevelGenConfig *config)
         (int64_t)config->subarea * 56041 + (int64_t)config->loops * 90023;
     value %= GML_RNG_MOD;
     if (value < 0) value += GML_RNG_MOD;
-    if (config->area_id == 106) value = (config->subarea + 24u) % GML_RNG_MOD;
+    /* Adapted per user request: GML scrRngStatesReset.gml:12-14 fixed HQ 1-3/2-3 to (subarea + 24),
+       making HQ 1-3 and 2-3 identical every run. Keep seed-dependent variation for HQ 1-3 and 2-3
+       (HQ 3-3 boss arena remains fixed in create_fixed_layout). */
     return (uint32_t)value;
 }
 
@@ -642,10 +677,12 @@ static void place_walls_and_candidates(GenContext *ctx, NtLevelGenResult *result
     }
     for (y = 0; y < height; ++y) for (x = 0; x < width; ++x) {
         int sx = x - result->start_x, sy = y - result->start_y;
+        /* scrPopulate.gml:14,33: _spawndist = 150px in City 5-3 (>21 cells^2), 120px elsewhere (>14 cells^2) */
+        const int min_d2 = (ctx->config->area_id == 5 && ctx->config->subarea == 3) ? 21 : 14;
         i = cell_index((uint16_t)x, (uint16_t)y, width);
         if (ctx->tiles[i] == NT_TILE_FLOOR) {
             ctx->flags[i] |= NT_CANDIDATE_PROP | NT_CANDIDATE_CHEST;
-            if (sx * sx + sy * sy > 14) ctx->flags[i] |= NT_CANDIDATE_ENEMY;
+            if (sx * sx + sy * sy > min_d2) ctx->flags[i] |= NT_CANDIDATE_ENEMY;
         }
     }
     i = cell_index(result->exit_x, result->exit_y, width);
@@ -707,6 +744,8 @@ bool nt_levelgen_generate(const NtLevelGenConfig *config,
     if (config->area_id == 106 && config->subarea == max_subarea) {
         create_fixed_layout(&ctx, config->area_id, config->subarea,
             max_subarea, origin_x, origin_y);
+        result->struct_x0 = (uint16_t)origin_x;
+        result->struct_y0 = (uint16_t)origin_y;
     } else {
         if (config->area_id == 7 && config->subarea == max_subarea) {
             (void)add_maker(&ctx, origin_x, origin_y, true);
@@ -756,13 +795,17 @@ bool nt_levelgen_generate(const NtLevelGenConfig *config,
         result->struct_y0 = (uint16_t)origin_y;
     }
     if (config->area_id == 100) {
-        /* GenCont/Alarm_2.gml:7-10 + CrownPickup/Create_0.gml:1-30:
-           Find furthest Floor from start and carve the 5x5 Crown Pedestal sanctuary room! */
+        /* GenCont/Alarm_2.gml:7-10 + CrownPickup/Create_0.gml:1-50 + VaultStatue/Create_0.gml:18-51:
+           Find furthest Floor from start, carve 5x5 Crown Pedestal sanctuary room, and carve
+           2 VaultStatue 5x5 rooms at 128px (4 cells) along two distinct cardinal directions. */
+        static const int vdx[4] = { 4, 0, -4, 0 };
+        static const int vdy[4] = { 0, -4, 0, 4 };
         int best_x = origin_x, best_y = origin_y;
         int best_d2 = -1;
         int x, y;
-        for (y = 3; y + 3 < (int)config->height; ++y) {
-            for (x = 3; x + 3 < (int)config->width; ++x) {
+        int dir1, dir2, s;
+        for (y = 7; y + 7 < (int)config->height; ++y) {
+            for (x = 7; x + 7 < (int)config->width; ++x) {
                 int dx, dy, d2;
                 if (tiles[(size_t)y * config->width + (size_t)x] != NT_TILE_FLOOR) continue;
                 dx = x - origin_x;
@@ -779,6 +822,25 @@ bool nt_levelgen_generate(const NtLevelGenConfig *config,
         }
         result->struct_x0 = (uint16_t)best_x;
         result->struct_y0 = (uint16_t)best_y;
+        /* Pick 2 distinct cardinal directions for VaultStatues at 128px (4 cells) */
+        dir1 = (int)(gml_next(&ctx) % 4u);
+        dir2 = (dir1 + 1 + (int)(gml_next(&ctx) % 3u)) % 4;
+        result->vault_statue_count = 0u;
+        for (s = 0; s < 2; ++s) {
+            int d = (s == 0) ? dir1 : dir2;
+            int sx = best_x + vdx[d];
+            int sy = best_y + vdy[d];
+            if (sx >= 3 && sy >= 3 && sx + 3 < (int)config->width && sy + 3 < (int)config->height) {
+                for (y = -2; y <= 2; ++y) {
+                    for (x = -2; x <= 2; ++x) {
+                        (void)add_floor(&ctx, sx + x, sy + y);
+                    }
+                }
+                result->vault_statue_x[result->vault_statue_count] = (uint16_t)sx;
+                result->vault_statue_y[result->vault_statue_count] = (uint16_t)sy;
+                result->vault_statue_count++;
+            }
+        }
     }
     if (config->area_id == 107) {
         /* objects/GenCont/Alarm_2.gml:28-105: append 11x7 lower hall (with symmetric

@@ -38,11 +38,37 @@ static uint32_t area_bones_denom(int16_t area_id, bool *bottom_only) {
     }
 }
 
+static bool tile_has_sub_wall(const NtWorldTiles *wt, uint16_t cx, uint16_t cy) {
+    int dx, dy;
+    if (!wt || !wt->sub_kind) return false;
+    for (dy = 0; dy < 2; ++dy) {
+        for (dx = 0; dx < 2; ++dx) {
+            if (nt_world_sub_is_wall(wt, (int)cx * 2 + dx, (int)cy * 2 + dy)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool prop_overlaps_existing(const NtWorldProps *wp, float x, float y, float min_dist) {
+    size_t i;
+    if (!wp || min_dist <= 0.0f) return false;
+    for (i = 0; i < NT_WORLD_PROP_CAPACITY; ++i) {
+        if (!wp->prop_used[i] || !wp->prop_storage[i].def) continue;
+        if (hypotf(wp->prop_storage[i].x - x, wp->prop_storage[i].y - y) < min_dist) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool spawn_prop(NtWorldProps *wp, const char *name, float x, float y, NtRng *rng) {
     const NtPropDef *def = nt_prop_def_find(name);
     void *slot = NULL;
     NtWorldProp *p;
     if (!wp || !def) return false;
+    if (prop_overlaps_existing(wp, x, y, 24.0f)) return false;
     (void)nt_pool_alloc(&wp->prop_pool, &slot);
     p = (NtWorldProp *)slot;
     if (!p) return false;
@@ -112,7 +138,7 @@ void nt_world_props_populate(NtWorldProps *wp, const NtWorldTiles *wt,
             dist = hypotf((fx + 16.0f) - start_x, (fy + 16.0f) - start_y);
             styleb = (wt->floor_meta && (wt->floor_meta[idx] & NT_FLOOR_META_STYLEB_BIT) != 0u);
 
-            if (dist > farthest_dist) {
+            if (dist > farthest_dist && !tile_has_sub_wall(wt, cx, cy)) {
                 farthest_dist = dist;
                 farthest_x = fx + 16.0f;
                 farthest_y = fy + 16.0f;
@@ -153,6 +179,7 @@ void nt_world_props_populate(NtWorldProps *wp, const NtWorldTiles *wt,
 
             /* 3. Destructible Props & TopDecals (scrPopProps.gml:34-136) */
             if (dist < 48.0f) continue; /* keep player spawn clear */
+            if (tile_has_sub_wall(wt, cx, cy)) continue; /* never overlap small 16x16 interior walls */
             if (area_id == 107) continue; /* Crib has fixed props (Etapa F) */
             if (area_id == 7 && is_last) continue; /* Palace 7-3 has fixed props (Etapa F) */
             if (nt_rng_bounded(&rng, prop_den) != 0u) continue;
@@ -233,9 +260,9 @@ void nt_world_props_populate(NtWorldProps *wp, const NtWorldTiles *wt,
                         }
                         break;
                     }
-                    case 5: { /* City: SodaMachine 1/20, StreetLight/TopDecal 1/3, Hydrant/Car (dist>128) */
+                    case 5: { /* City: SodaMachine/NewsStand (styleb, SodaMachine/Create_0.gml:4-13) 1/20, StreetLight/TopDecal 1/3, Hydrant/Icicle/FrozenCar (dist>128) */
                         if (nt_rng_bounded(&rng, 20u) == 0u) {
-                            (void)spawn_prop(wp, "SodaMachine", px, py, &rng);
+                            (void)spawn_prop(wp, styleb ? "NewsStand" : "SodaMachine", px, py, &rng);
                         } else if (nt_rng_bounded(&rng, 3u) == 0u) {
                             if (nt_rng_bounded(&rng, 2u) == 0u)
                                 (void)spawn_prop(wp, "StreetLight", px, py, &rng);
@@ -243,13 +270,13 @@ void nt_world_props_populate(NtWorldProps *wp, const NtWorldTiles *wt,
                                 add_top_decal(wp, wt, fx, fy, &rng);
                         } else if (dist > 128.0f) {
                             if (nt_rng_bounded(&rng, 2u) == 0u)
-                                (void)spawn_prop(wp, "Hydrant", px, py, &rng);
+                                (void)spawn_prop(wp, styleb ? "Icicle" : "Hydrant", px, py, &rng); /* Hydrant/Create_0.gml:4-12 */
                             else
                                 (void)spawn_prop(wp, "FrozenCar", px, py, &rng);
                         }
                         break;
                     }
-                    case 6: { /* Labs (extra 1/4): Tube 4/5, MutantTube 1/5 */
+                    case 6: { /* Labs: scrPopProps.gml:105-107 random(4)<1 -> 4/5 Tube, 1/5 MutantTube (Servers come from scrMakeFloor.gml:297-302) */
                         if (nt_rng_bounded(&rng, 4u) == 0u) {
                             if (nt_rng_bounded(&rng, 5u) == 0u)
                                 (void)spawn_prop(wp, "MutantTube", px, py, &rng);
@@ -268,12 +295,15 @@ void nt_world_props_populate(NtWorldProps *wp, const NtWorldTiles *wt,
                     case 100: /* Vault: Torch */
                         (void)spawn_prop(wp, "Torch", px, py, &rng);
                         break;
-                    case 101: { /* Oasis: Anchor 1/40, WaterPlant 2/3, OasisBarrel 1/3 */
+                    case 101: { /* Oasis: Anchor 1/40, WaterPlant / Coral / OasisBarrel */
                         if (nt_rng_bounded(&rng, 40u) == 0u) {
                             (void)spawn_prop(wp, "Anchor", px, py, &rng);
                         } else if (dist > 96.0f) {
-                            if (nt_rng_bounded(&rng, 3u) < 2u)
+                            uint32_t r = nt_rng_bounded(&rng, 4u);
+                            if (r < 2u)
                                 (void)spawn_prop(wp, "WaterPlant", px, py, &rng);
+                            else if (r == 2u)
+                                (void)spawn_prop(wp, "Coral", px, py, &rng);
                             else
                                 (void)spawn_prop(wp, "OasisBarrel", px, py, &rng);
                         }
@@ -328,6 +358,7 @@ void nt_world_props_populate(NtWorldProps *wp, const NtWorldTiles *wt,
 
     /* Scrapyards 3-1: guaranteed CarVenus at farthest floor (scrPopulate.gml:206-216) */
     if (area_id == 3 && subarea == 1 && farthest_dist > 64.0f) {
+        nt_world_props_clear_near(wp, farthest_x, farthest_y, 28.0f);
         (void)spawn_prop(wp, "CarVenus", farthest_x, farthest_y, &rng);
     }
 }
@@ -416,16 +447,58 @@ void nt_world_props_populate_fixed_structures(NtWorldProps *wp,
         return;
     }
 
-    /* 3. Crown Vault (area 100, GenCont/Alarm_2.gml:7-10, CrownPickup/Create_0.gml:1-50, scrPopChests.gml:9-15) */
+    /* 3. Crown Vault (area 100, GenCont/Alarm_2.gml:7-10, GenCont/Alarm_1.gml:70-74, CrownPickup/Create_0.gml:1-50) */
     if (area_id == 100) {
         const float vx = (float)struct_x0 * 32.0f + 16.0f;
         const float vy = (float)struct_y0 * 32.0f + 16.0f;
-        /* Clear any Torch overlapping the Vault sanctuary altar/statues/chest */
-        nt_world_props_clear_near(wp, vx, vy, 80.0f);
+        /* GenCont/Alarm_1.gml:70-74: destroy any Torch within 240px of CrownPickup */
+        nt_world_props_clear_near(wp, vx, vy, 240.0f);
         (void)spawn_prop_facing(wp, "CrownPed", vx, vy, 1);
-        (void)spawn_prop_facing(wp, "VaultStatue", vx - 64.0f, vy, 1);
-        (void)spawn_prop_facing(wp, "VaultStatue", vx + 64.0f, vy, -1);
         (void)spawn_prop_facing(wp, "ProtoChest", vx, vy + 48.0f, 1);
+        return;
+    }
+
+    /* 4. IDPD HQ 106-3 (FloorMaker/Create_0.gml:89-92): 4 PlantPot next to the 4 interior Wall pillars */
+    if (area_id == 106 && subarea >= max_subarea) {
+        const float ox = (struct_x0 > 0u) ? ((float)struct_x0 * 32.0f) : (start_x - 16.0f);
+        const float oy = (struct_y0 > 0u) ? ((float)struct_y0 * 32.0f) : (start_y - 16.0f);
+        (void)spawn_prop_facing(wp, "PlantPot", ox - 64.0f + 8.0f, oy - 160.0f - 48.0f - 32.0f, 1);
+        (void)spawn_prop_facing(wp, "PlantPot", ox - 64.0f + 8.0f, oy - 160.0f + 96.0f + 32.0f, 1);
+        (void)spawn_prop_facing(wp, "PlantPot", ox + 80.0f + 8.0f, oy - 160.0f - 48.0f - 32.0f, -1);
+        (void)spawn_prop_facing(wp, "PlantPot", ox + 80.0f + 8.0f, oy - 160.0f + 96.0f + 32.0f, -1);
+    }
+}
+
+void nt_world_props_populate_vault_statues(NtWorldProps *wp,
+    const uint16_t *sx, const uint16_t *sy, uint8_t count, float altar_x) {
+    uint8_t i;
+    if (!wp || !sx || !sy || count == 0u) return;
+    for (i = 0; i < count; ++i) {
+        float px = (float)sx[i] * 32.0f + 16.0f;
+        float py = (float)sy[i] * 32.0f + 16.0f;
+        int8_t facing = (px >= altar_x) ? -1 : 1;
+        (void)spawn_prop_facing(wp, "VaultStatue", px, py, facing);
+    }
+}
+
+void nt_world_props_populate_labs_servers(NtWorldProps *wp,
+    const uint8_t *candidate_flags, uint16_t width, uint16_t height,
+    float start_x, float start_y, uint32_t seed) {
+    NtRng rng;
+    uint16_t cx, cy;
+    if (!wp || !candidate_flags || !width || !height) return;
+    nt_rng_seed(&rng, seed ^ 0x53455256u);
+    for (cy = 0; cy < height; ++cy) {
+        for (cx = 0; cx < width; ++cx) {
+            size_t idx = (size_t)cy * (size_t)width + (size_t)cx;
+            float px, py;
+            if (!(candidate_flags[idx] & NT_CANDIDATE_SERVER)) continue;
+            px = (float)cx * 32.0f + 16.0f;
+            py = (float)cy * 32.0f + 16.0f;
+            if (hypotf(px - start_x, py - start_y) < 48.0f) continue;
+            /* Server/Create_0.gml:14-22: 10% Terminal, 90% Server */
+            (void)spawn_prop(wp, nt_rng_bounded(&rng, 10u) == 0u ? "Terminal" : "Server", px, py, &rng);
+        }
     }
 }
 
@@ -506,7 +579,8 @@ NtPropHitResult nt_world_props_damage_circle(NtWorldProps *wp,
         res.hit = true;
         res.x = p->x;
         res.y = p->y;
-        if (!p->def->destructible) {
+        if (!p->def->destructible ||
+            (strcmp(p->def->name, "BigGeneratorInactive") == 0 && !wp->throne_generators_active)) {
             return res;
         }
         p->hp -= damage;
@@ -519,6 +593,8 @@ NtPropHitResult nt_world_props_damage_circle(NtWorldProps *wp,
             p->anim_index = 0.0f;
             res.destroyed = true;
             res.fx = p->def->on_destroy;
+            res.raddrop = (strcmp(p->def->name, "Tube") == 0) ? 10u :
+                (strcmp(p->def->name, "CrystalProp") == 0 ? 4u : 0u);
             if (res.fx == NT_PROP_FX_DEBRIS_DUST) emit_debris_burst(wp, p->x, p->y, 0u, 10u, &rng);
             else if (res.fx == NT_PROP_FX_DEBRIS_SODA) emit_debris_burst(wp, p->x, p->y, 1u, 20u, &rng);
             else if (res.fx == NT_PROP_FX_DEBRIS_MONEY) emit_debris_burst(wp, p->x, p->y, 2u, 10u, &rng);
@@ -545,18 +621,20 @@ bool nt_world_props_blocks_circle(const NtWorldProps *wp,
 }
 
 void nt_world_props_on_terrain_destroyed(NtWorldProps *wp,
-    float x, float y, float radius, uint32_t seed) {
+    float x, float y, float radius, uint32_t seed, bool leave_scorch) {
     NtRng rng;
-    NtWorldDecal *sc;
     uint16_t i;
     if (!wp) return;
     nt_rng_seed(&rng, seed ^ 0x5C08C401u);
-    sc = (NtWorldDecal *)nt_ring_push(&wp->scorch_ring);
-    if (sc) {
-        sc->x = x;
-        sc->y = y;
-        sc->frame = 0u;
-        sc->xscale = 1;
+    if (leave_scorch) {
+        /* Explosion/Create_0.gml:35-37: only real explosions create Scorch; scrWallDestroy does NOT. */
+        NtWorldDecal *sc = (NtWorldDecal *)nt_ring_push(&wp->scorch_ring);
+        if (sc) {
+            sc->x = x;
+            sc->y = y;
+            sc->frame = 0u;
+            sc->xscale = 1;
+        }
     }
     emit_debris_burst(wp, x, y, 4u, 6u, &rng);
     /* Remove Bones / TopDecals overlapping destroyed walls */
@@ -588,6 +666,18 @@ void nt_world_props_clear_near(NtWorldProps *wp, float x, float y, float radius)
             h.index = (uint16_t)i;
             h.generation = wp->prop_generations[i];
             (void)nt_pool_release(&wp->prop_pool, h);
+        }
+    }
+}
+
+void nt_world_props_clear_top_decals_near(NtWorldProps *wp, float x, float y, float radius) {
+    uint16_t i;
+    if (!wp || radius <= 0.0f) return;
+    for (i = 0; i < wp->top_decal_count; ) {
+        if (hypotf(wp->top_decals[i].x + 8.0f - x, wp->top_decals[i].y + 16.0f - y) <= radius) {
+            wp->top_decals[i] = wp->top_decals[--wp->top_decal_count];
+        } else {
+            ++i;
         }
     }
 }
@@ -633,4 +723,27 @@ unsigned nt_world_props_populate_debug_area(NtWorldProps *wp,
         }
     }
     return spawned;
+}
+
+unsigned nt_world_props_explode_dead_in_rect(NtWorldProps *wp,
+    float cx, float cy, float hw, float hh,
+    void (*on_explode)(void *user, float x, float y), void *user)
+{
+    size_t i;
+    unsigned count = 0u;
+    if (!wp) return 0u;
+    for (i = 0; i < NT_WORLD_PROP_CAPACITY; ++i) {
+        NtWorldProp *p;
+        NtHandle h;
+        if (!wp->prop_used[i]) continue;
+        p = &wp->prop_storage[i];
+        if (!p->dead) continue;
+        if (p->x < cx - hw || p->x > cx + hw || p->y < cy - hh || p->y > cy + hh) continue;
+        if (on_explode) on_explode(user, p->x, p->y);
+        h.index = (uint16_t)i;
+        h.generation = wp->prop_generations[i];
+        (void)nt_pool_release(&wp->prop_pool, h);
+        ++count;
+    }
+    return count;
 }

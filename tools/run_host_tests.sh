@@ -70,24 +70,69 @@ compile_run test_hud source/platform/language.c source/nt_hud.c tests/test_hud.c
 compile_run test_entity source/nt_entity.c tests/test_entity.c
 compile_run test_levelgen source/nt_levelgen.c source/nt_area_params.c tests/test_levelgen.c
 compile_run test_gameplay source/nt_gameplay.c source/nt_entity.c source/nt_pool.c \
-  data/nt_weapon_data.c data/nt_enemy_data.c data/nt_chest_data.c data/nt_character_data.c tests/test_gameplay.c
+  data/nt_weapon_data.c data/nt_enemy_data.c data/nt_chest_data.c data/nt_character_data.c data/nt_portal_data.c data/nt_mutation_data.c data/nt_ultra_data.c data/nt_boss_data.c data/nt_secret_data.c data/nt_crown_data.c tests/test_gameplay.c
 compile_run smoke_test source/nt_gameplay.c source/nt_entity.c source/nt_pool.c \
   source/nt_levelgen.c source/nt_area_params.c source/nt_input.c source/nt_hud.c \
-  source/platform/language.c data/nt_weapon_data.c data/nt_enemy_data.c data/nt_chest_data.c data/nt_character_data.c \
+  source/platform/language.c data/nt_weapon_data.c data/nt_enemy_data.c data/nt_chest_data.c data/nt_character_data.c data/nt_portal_data.c data/nt_mutation_data.c data/nt_ultra_data.c data/nt_boss_data.c data/nt_secret_data.c data/nt_crown_data.c \
   tests/smoke_test.c
 compile_run test_world_collision source/nt_gameplay.c source/nt_entity.c \
   source/nt_pool.c source/nt_levelgen.c source/nt_area_params.c \
-  data/nt_weapon_data.c data/nt_enemy_data.c data/nt_chest_data.c data/nt_character_data.c tests/test_world_collision.c
+  data/nt_weapon_data.c data/nt_enemy_data.c data/nt_chest_data.c data/nt_character_data.c data/nt_portal_data.c data/nt_mutation_data.c data/nt_ultra_data.c data/nt_boss_data.c data/nt_secret_data.c data/nt_crown_data.c tests/test_world_collision.c
 compile_run test_population source/nt_gameplay.c source/nt_entity.c \
   source/nt_pool.c source/nt_levelgen.c source/nt_area_params.c \
-  data/nt_weapon_data.c data/nt_enemy_data.c data/nt_chest_data.c data/nt_character_data.c tests/test_population.c
+  data/nt_weapon_data.c data/nt_enemy_data.c data/nt_chest_data.c data/nt_character_data.c data/nt_portal_data.c data/nt_mutation_data.c data/nt_ultra_data.c data/nt_boss_data.c data/nt_secret_data.c data/nt_crown_data.c tests/test_population.c
 compile_run test_world_tiles source/nt_world_tiles.c source/nt_levelgen.c \
   source/nt_area_params.c tests/test_world_tiles.c
 compile_run test_world_props source/nt_world_props.c source/nt_world_tiles.c \
   source/nt_pool.c source/nt_levelgen.c source/nt_area_params.c \
   source/nt_area_atlases.c source/nt_gameplay.c source/nt_entity.c \
   data/nt_prop_data.c data/nt_weapon_data.c data/nt_enemy_data.c \
-  data/nt_chest_data.c data/nt_character_data.c tests/test_world_props.c
+  data/nt_chest_data.c data/nt_character_data.c data/nt_portal_data.c data/nt_mutation_data.c data/nt_ultra_data.c data/nt_boss_data.c data/nt_secret_data.c data/nt_crown_data.c tests/test_world_props.c
+compile_run test_world_review source/nt_world_props.c source/nt_world_tiles.c \
+  source/nt_pool.c source/nt_levelgen.c source/nt_area_params.c \
+  source/nt_area_atlases.c source/nt_gameplay.c source/nt_entity.c \
+  data/nt_prop_data.c data/nt_weapon_data.c data/nt_enemy_data.c \
+  data/nt_chest_data.c data/nt_character_data.c data/nt_portal_data.c data/nt_mutation_data.c data/nt_ultra_data.c data/nt_boss_data.c data/nt_secret_data.c data/nt_crown_data.c tests/test_world_review.c
+compile_run test_portals source/nt_world_props.c source/nt_world_tiles.c \
+  source/nt_pool.c source/nt_levelgen.c source/nt_area_params.c \
+  source/nt_area_atlases.c source/nt_gameplay.c source/nt_entity.c \
+  data/nt_prop_data.c data/nt_weapon_data.c data/nt_enemy_data.c \
+  data/nt_chest_data.c data/nt_character_data.c data/nt_portal_data.c data/nt_mutation_data.c data/nt_ultra_data.c data/nt_boss_data.c data/nt_secret_data.c data/nt_crown_data.c tests/test_portals.c
+compile_run test_arsenal source/nt_world_props.c source/nt_world_tiles.c \
+  source/nt_pool.c source/nt_levelgen.c source/nt_area_params.c \
+  source/nt_area_atlases.c source/nt_gameplay.c source/nt_entity.c \
+  data/nt_prop_data.c data/nt_weapon_data.c data/nt_enemy_data.c \
+  data/nt_chest_data.c data/nt_character_data.c data/nt_portal_data.c data/nt_mutation_data.c data/nt_ultra_data.c data/nt_boss_data.c data/nt_secret_data.c data/nt_crown_data.c tests/test_arsenal.c
+compile_run test_mutations source/nt_world_props.c source/nt_world_tiles.c \
+  source/nt_pool.c source/nt_levelgen.c source/nt_area_params.c \
+  source/nt_area_atlases.c source/nt_gameplay.c source/nt_entity.c \
+  data/nt_prop_data.c data/nt_weapon_data.c data/nt_enemy_data.c \
+  data/nt_chest_data.c data/nt_character_data.c data/nt_portal_data.c data/nt_mutation_data.c data/nt_ultra_data.c data/nt_boss_data.c data/nt_secret_data.c data/nt_crown_data.c tests/test_mutations.c
+compile_run test_characters source/nt_world_props.c source/nt_world_tiles.c \
+  source/nt_pool.c source/nt_levelgen.c source/nt_area_params.c \
+  source/nt_area_atlases.c source/nt_gameplay.c source/nt_entity.c source/nt_input.c \
+  data/nt_prop_data.c data/nt_weapon_data.c data/nt_enemy_data.c \
+  data/nt_chest_data.c data/nt_character_data.c data/nt_portal_data.c data/nt_mutation_data.c data/nt_ultra_data.c data/nt_boss_data.c data/nt_secret_data.c data/nt_crown_data.c tests/test_characters.c
+compile_run test_autoaim source/nt_world_props.c source/nt_world_tiles.c \
+  source/nt_pool.c source/nt_levelgen.c source/nt_area_params.c \
+  source/nt_area_atlases.c source/nt_gameplay.c source/nt_entity.c \
+  data/nt_prop_data.c data/nt_weapon_data.c data/nt_enemy_data.c \
+  data/nt_chest_data.c data/nt_character_data.c data/nt_portal_data.c data/nt_mutation_data.c data/nt_ultra_data.c data/nt_boss_data.c data/nt_secret_data.c data/nt_crown_data.c tests/test_autoaim.c
+compile_run test_bosses source/nt_world_props.c source/nt_world_tiles.c \
+  source/nt_pool.c source/nt_levelgen.c source/nt_area_params.c \
+  source/nt_area_atlases.c source/nt_gameplay.c source/nt_entity.c \
+  data/nt_prop_data.c data/nt_weapon_data.c data/nt_enemy_data.c \
+  data/nt_chest_data.c data/nt_character_data.c data/nt_portal_data.c data/nt_mutation_data.c data/nt_ultra_data.c data/nt_boss_data.c data/nt_secret_data.c data/nt_crown_data.c tests/test_bosses.c
+compile_run test_secrets source/nt_world_props.c source/nt_world_tiles.c \
+  source/nt_pool.c source/nt_levelgen.c source/nt_area_params.c \
+  source/nt_area_atlases.c source/nt_gameplay.c source/nt_entity.c \
+  data/nt_prop_data.c data/nt_weapon_data.c data/nt_enemy_data.c \
+  data/nt_chest_data.c data/nt_character_data.c data/nt_portal_data.c data/nt_mutation_data.c data/nt_ultra_data.c data/nt_boss_data.c data/nt_secret_data.c data/nt_crown_data.c tests/test_secrets.c
+compile_run test_prioridad_a source/nt_world_props.c source/nt_world_tiles.c \
+  source/nt_pool.c source/nt_levelgen.c source/nt_area_params.c \
+  source/nt_area_atlases.c source/nt_gameplay.c source/nt_entity.c \
+  data/nt_prop_data.c data/nt_weapon_data.c data/nt_enemy_data.c \
+  data/nt_chest_data.c data/nt_character_data.c data/nt_portal_data.c data/nt_mutation_data.c data/nt_ultra_data.c data/nt_boss_data.c data/nt_secret_data.c data/nt_crown_data.c tests/test_prioridad_a.c
 
 printf '%s de %s suites PASS; %s FAIL.\n' "$PASSED" "$TOTAL" "$FAILED"
 [ "$FAILED" -eq 0 ]

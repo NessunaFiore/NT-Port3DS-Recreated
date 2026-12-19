@@ -114,24 +114,26 @@ static void test_styleb_rules_by_area(void) {
 
 static void test_area_bg_colors(void) {
     uint8_t r, g, b;
-    /* Desert, Scrapyards, Labs, Campfire = black */
-    nt_world_area_bg_color(0, &r, &g, &b); assert(r == 0 && g == 0 && b == 0);
-    nt_world_area_bg_color(1, &r, &g, &b); assert(r == 0 && g == 0 && b == 0);
-    nt_world_area_bg_color(3, &r, &g, &b); assert(r == 0 && g == 0 && b == 0);
-    nt_world_area_bg_color(6, &r, &g, &b); assert(r == 0 && g == 0 && b == 0);
-    /* Non-black areas from scrAreaGetBackroundColor */
-    nt_world_area_bg_color(2, &r, &g, &b);   assert(r == 0x08 && g == 0x0D && b == 0x01);
-    nt_world_area_bg_color(4, &r, &g, &b);   assert(r == 0x06 && g == 0x02 && b == 0x0C);
-    nt_world_area_bg_color(5, &r, &g, &b);   assert(r == 0x0E && g == 0x13 && b == 0x44);
-    nt_world_area_bg_color(7, &r, &g, &b);   assert(r == 0x0D && g == 0x01 && b == 0x01);
-    nt_world_area_bg_color(100, &r, &g, &b); assert(r == 0x00 && g == 0x03 && b == 0x0E);
-    nt_world_area_bg_color(101, &r, &g, &b); assert(r == 0x01 && g == 0x2B && b == 0x43);
-    nt_world_area_bg_color(102, &r, &g, &b); assert(r == 0x09 && g == 0x00 && b == 0x12);
-    nt_world_area_bg_color(103, &r, &g, &b); assert(r == 0x12 && g == 0x00 && b == 0x14);
-    nt_world_area_bg_color(104, &r, &g, &b); assert(r == 0x42 && g == 0x00 && b == 0x00);
-    nt_world_area_bg_color(105, &r, &g, &b); assert(r == 0x14 && g == 0x00 && b == 0x01);
-    nt_world_area_bg_color(106, &r, &g, &b); assert(r == 0x00 && g == 0x24 && b == 0x8C);
-    nt_world_area_bg_color(107, &r, &g, &b); assert(r == 0x12 && g == 0x00 && b == 0x14);
+    /*
+     * Corrected in Revisión 2 Etapa C: prior test encoded scrAreaGetShadowColor (lines 103-123)
+     * instead of scrAreaGetBackroundColor (scripts/scrArea/scrArea.gml:60-89).
+     */
+    nt_world_area_bg_color(0, &r, &g, &b);   assert(r == 0x6A && g == 0x7A && b == 0xAF);
+    nt_world_area_bg_color(1, &r, &g, &b);   assert(r == 0xAF && g == 0x8F && b == 0x6A);
+    nt_world_area_bg_color(2, &r, &g, &b);   assert(r == 0x4C && g == 0x59 && b == 0x46);
+    nt_world_area_bg_color(3, &r, &g, &b);   assert(r == 0x8A && g == 0x96 && b == 0x9E);
+    nt_world_area_bg_color(4, &r, &g, &b);   assert(r == 0x81 && g == 0x52 && b == 0xBC);
+    nt_world_area_bg_color(5, &r, &g, &b);   assert(r == 0xB4 && g == 0xBD && b == 0xC5);
+    nt_world_area_bg_color(6, &r, &g, &b);   assert(r == 0x09 && g == 0x1C && b == 0x20);
+    nt_world_area_bg_color(7, &r, &g, &b);   assert(r == 0x61 && g == 0x1D && b == 0x24);
+    nt_world_area_bg_color(100, &r, &g, &b); assert(r == 0x43 && g == 0x35 && b == 0x23);
+    nt_world_area_bg_color(101, &r, &g, &b); assert(r == 0x51 && g == 0xD1 && b == 0xC8);
+    nt_world_area_bg_color(102, &r, &g, &b); assert(r == 0xA0 && g == 0x4B && b == 0x63);
+    nt_world_area_bg_color(103, &r, &g, &b); assert(r == 0xEE && g == 0xF0 && b == 0xF2);
+    nt_world_area_bg_color(104, &r, &g, &b); assert(r == 0xFF && g == 0x9C && b == 0x23);
+    nt_world_area_bg_color(105, &r, &g, &b); assert(r == 0x2A && g == 0x90 && b == 0x0C);
+    nt_world_area_bg_color(106, &r, &g, &b); assert(r == 0xF5 && g == 0xFA && b == 0xFB);
+    nt_world_area_bg_color(107, &r, &g, &b); assert(r == 0xEE && g == 0xF0 && b == 0xF2);
 }
 
 static void test_levelgen_integration_and_camera_clamp(void) {

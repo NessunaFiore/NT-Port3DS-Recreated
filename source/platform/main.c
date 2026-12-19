@@ -15,6 +15,7 @@
 #include "nt_world_props.h"
 #include "nt_gameplay.h"
 #include "nt_character_data.h"
+#include "nt_ultra_data.h"
 #include "nt_input.h"
 #include "input_controls.h"
 #include "language.h"
@@ -25,6 +26,7 @@ enum { MAKER_CAPACITY = 2048, LOADING_FRAMES = 6 };
 static const float NT_WORLD_SCALE = 1.0f; /* 1 GameMaker room pixel -> 1 screen pixel. */
 
 static uint8_t g_tiles[MAP_CELLS];
+static uint8_t g_autoaim_percent = 0u; /* Hito 9: 0..100% (default 0% OFF) */
 static uint8_t g_candidate_flags[MAP_CELLS];
 static uint8_t g_floor_meta[MAP_CELLS];
 static uint8_t g_sub_kind[MAP_CELLS * 4];
@@ -48,7 +50,14 @@ static C2D_SpriteSheet g_fallback_sheets[2];
 static int g_fallback_area_ids[2] = {-1, -1};
 static unsigned g_fallback_next_slot;
 static C2D_SpriteSheet g_char_sheet;
+static C2D_SpriteSheet g_portal_sheet;
+static C2D_SpriteSheet g_weapon_sheet;
+static C2D_SpriteSheet g_mutation_sheet;
+static C2D_SpriteSheet g_font_sheet;
 static C2D_SpriteSheet g_charselect_sheet;
+static C2D_SpriteSheet g_boss_sheet;
+static C2D_SpriteSheet g_boss_throne_sheet;
+static C2D_SpriteSheet g_boss_g1_sheet;
 static bool g_char_select_mode;
 static unsigned g_selected_char_index;
 static C2D_Sprite g_floor_sprite, g_wall_sprite;
@@ -59,7 +68,8 @@ static float g_enemy_anim_accum;
 static bool g_gallery_mode;
 static bool g_gallery_area_saved;
 static int g_gallery_saved_area_index;
-static unsigned g_gallery_enemy, g_gallery_state, g_gallery_section, g_gallery_char, g_gallery_prop;
+static unsigned g_gallery_enemy, g_gallery_state, g_gallery_section, g_gallery_char, g_gallery_prop, g_gallery_weapon, g_gallery_mutation;
+static unsigned g_mutation_cursor;
 static bool g_floor_ready, g_wall_ready, g_wall_top_ready, g_player_ready;
 static bool g_bullet1_ready, g_bullet2_ready, g_generation_ok;
 static unsigned g_loading_frames;
@@ -76,6 +86,13 @@ static bool g_language_confirmed;
 static bool g_start_mode_confirmed;
 static bool g_debug_map_mode;
 static bool g_debug_props_mode;
+static bool g_debug_weapons_mode;
+static bool g_debug_bosses_mode;
+static bool g_debug_events_mode;
+static uint8_t g_debug_weapon_class;
+static uint8_t g_debug_boss_cursor;
+static uint8_t g_debug_event_cursor;
+static uint8_t g_debug_secret_cursor;
 static unsigned g_debug_props_area_cursor;
 static bool g_debug_run_mode;
 static bool g_paused;
@@ -380,14 +397,176 @@ static void step_debug_props_area(int direction)
     (void)begin_debug_props_room();
 }
 
-static void on_world_wall_destroy(void *user, float x, float y, float radius)
+static void on_world_wall_destroy(void *user, float x, float y, float radius, bool leave_scorch);
+
+static bool begin_debug_weapon_room(void)
+{
+    bool ok;
+    const int prev_area = current_area_id();
+    g_area_index = 1; /* All 4 weapon rooms run in Desert (area 1) */
+    g_subarea = 1;
+    g_transition_pending = false;
+    g_loading_frames = 0;
+    if (prev_area != 1 || !g_sheet) {
+        unload_area_atlas();
+        load_area_atlas();
+    }
+    g_generation_ok = false;
+    ok = nt_game_debug_weapon_room_start(&g_game, g_debug_weapon_class, g_seed);
+    if (ok && g_game.tiles && g_game.map_width && g_game.map_height) {
+        g_world_tiles_ready = nt_world_tiles_build(&g_world_tiles,
+            g_game.tiles, g_game.map_width, g_game.map_height,
+            1, 1u, g_seed,
+            g_floor_meta, sizeof(g_floor_meta),
+            g_sub_kind, sizeof(g_sub_kind),
+            g_sub_meta, sizeof(g_sub_meta));
+    } else {
+        g_world_tiles_ready = false;
+    }
+    nt_world_props_init(&g_world_props);
+    nt_game_set_world_callbacks(&g_game, on_world_wall_destroy, NULL, NULL, NULL);
+    return ok;
+}
+
+static void step_debug_weapon_class(int direction)
+{
+    g_debug_weapon_class = (uint8_t)((g_debug_weapon_class + NT_WEAPON_ROOM_COUNT +
+        (direction < 0 ? (NT_WEAPON_ROOM_COUNT - 1u) : 1u)) % NT_WEAPON_ROOM_COUNT);
+    (void)begin_debug_weapon_room();
+}
+
+static bool begin_debug_boss_room(void)
+{
+    bool ok;
+    const int prev_area = current_area_id();
+    g_area_index = 1; /* Desert arena for clean boss inspection */
+    g_subarea = 1;
+    g_transition_pending = false;
+    g_loading_frames = 0;
+    if (prev_area != 1 || !g_sheet) {
+        unload_area_atlas();
+        load_area_atlas();
+    }
+    g_generation_ok = false;
+    ok = nt_game_debug_boss_room_start(&g_game, g_debug_boss_cursor, g_seed);
+    if (ok && g_game.tiles && g_game.map_width && g_game.map_height) {
+        g_world_tiles_ready = nt_world_tiles_build(&g_world_tiles,
+            g_game.tiles, g_game.map_width, g_game.map_height,
+            1, 1u, g_seed,
+            g_floor_meta, sizeof(g_floor_meta),
+            g_sub_kind, sizeof(g_sub_kind),
+            g_sub_meta, sizeof(g_sub_meta));
+    } else {
+        g_world_tiles_ready = false;
+    }
+    nt_world_props_init(&g_world_props);
+    nt_game_set_world_callbacks(&g_game, on_world_wall_destroy, NULL, NULL, NULL);
+    return ok;
+}
+
+static void step_debug_boss(int direction)
+{
+    g_debug_boss_cursor = (uint8_t)((g_debug_boss_cursor + (unsigned)NT_BOSS_COUNT +
+        (direction < 0 ? ((unsigned)NT_BOSS_COUNT - 1u) : 1u)) % (unsigned)NT_BOSS_COUNT);
+    (void)begin_debug_boss_room();
+}
+
+static bool begin_debug_event_room(void)
+{
+    bool ok;
+    const int prev_area = current_area_id();
+    g_area_index = 1;
+    g_subarea = 1;
+    g_transition_pending = false;
+    g_loading_frames = 0;
+    if (prev_area != 1 || !g_sheet) {
+        unload_area_atlas();
+        load_area_atlas();
+    }
+    g_generation_ok = false;
+    ok = nt_game_debug_event_room_start(&g_game, g_debug_event_cursor, g_seed);
+    if (ok && g_game.tiles && g_game.map_width && g_game.map_height) {
+        g_world_tiles_ready = nt_world_tiles_build(&g_world_tiles,
+            g_game.tiles, g_game.map_width, g_game.map_height,
+            1, 1u, g_seed,
+            g_floor_meta, sizeof(g_floor_meta),
+            g_sub_kind, sizeof(g_sub_kind),
+            g_sub_meta, sizeof(g_sub_meta));
+    } else {
+        g_world_tiles_ready = false;
+    }
+    nt_world_props_init(&g_world_props);
+    nt_game_set_world_callbacks(&g_game, on_world_wall_destroy, NULL, NULL, NULL);
+    return ok;
+}
+
+static void step_debug_event(int direction)
+{
+    g_debug_event_cursor = (uint8_t)((g_debug_event_cursor + (unsigned)NT_SEVENT_COUNT +
+        (direction < 0 ? ((unsigned)NT_SEVENT_COUNT - 1u) : 1u)) % (unsigned)NT_SEVENT_COUNT);
+    (void)begin_debug_event_room();
+}
+
+static void enter_debug_secret_area(void)
+{
+    const NtSecretRouteDef *sr = nt_secret_route_by_index(g_debug_secret_cursor % nt_secret_route_count);
+    const int from = current_area_id();
+    size_t i;
+    if (!sr) return;
+    if (from < 100) {
+        g_game.last_area_id = (int16_t)from;
+        g_game.last_subarea = (uint8_t)(g_subarea > 0 ? g_subarea : 1);
+    }
+    g_debug_secret_cursor = (uint8_t)((g_debug_secret_cursor + 1u) % nt_secret_route_count);
+    for (i = 0u; i < g_area_id_count; ++i)
+        if (g_area_ids[i] == sr->area_id) { g_area_index = (int)i; break; }
+    g_subarea = 1;
+    g_loading_frames = LOADING_FRAMES;
+    g_transition_pending = true;
+    g_transition_load_atlas = (from != current_area_id());
+    g_transition_stage = 0;
+    g_transition_from = from;
+    g_transition_to = current_area_id();
+}
+
+static const char *weapon_room_label(uint8_t room, bool english)
+{
+    static const char *const es[5] = {
+        "SALA 1/5: BALAS",
+        "SALA 2/5: CARTUCHOS Y VIROTES",
+        "SALA 3/5: EXPLOSIVOS",
+        "SALA 4/5: ENERGIA Y MELEE",
+        "SALA 5/5: ARMAS DORADAS"
+    };
+    static const char *const en[5] = {
+        "ROOM 1/5: BULLETS",
+        "ROOM 2/5: SHELLS & BOLTS",
+        "ROOM 3/5: EXPLOSIVES",
+        "ROOM 4/5: ENERGY & MELEE",
+        "ROOM 5/5: GOLDEN WEAPONS"
+    };
+    return english ? en[room % 5u] : es[room % 5u];
+}
+
+static const char *weapon_class_label(uint8_t cls, bool english)
+{
+    static const char *const es[6] = {
+        "CUERPO A CUERPO", "BALAS", "CARTUCHOS", "VIROTES", "EXPLOSIVOS", "ENERGIA"
+    };
+    static const char *const en[6] = {
+        "MELEE", "BULLETS", "SHELLS", "BOLTS", "EXPLOSIVES", "ENERGY"
+    };
+    return english ? en[cls % 6u] : es[cls % 6u];
+}
+
+static void on_world_wall_destroy(void *user, float x, float y, float radius, bool leave_scorch)
 {
     (void)user;
-    if (!g_world_tiles_ready || g_debug_map_mode) return;
+    if (!g_world_tiles_ready || (g_debug_map_mode && !g_debug_weapons_mode && !g_debug_bosses_mode && !g_debug_events_mode)) return;
     if (nt_world_tiles_destroy_radius(&g_world_tiles, g_tiles, x, y, radius,
         g_level_seed ^ (uint32_t)x ^ ((uint32_t)y << 16)) > 0u) {
         nt_world_props_on_terrain_destroyed(&g_world_props, x, y, radius,
-            g_level_seed ^ (uint32_t)x);
+            g_level_seed ^ (uint32_t)x, leave_scorch);
     }
 }
 
@@ -403,6 +582,13 @@ static bool world_cb_is_wall(void *user, int sx, int sy)
     (void)user;
     if (!g_world_tiles_ready) return false;
     return nt_world_sub_is_wall(&g_world_tiles, sx, sy);
+}
+
+static unsigned world_cb_explode_dead_props(void *user, float cx, float cy,
+    float hw, float hh, void (*on_ex)(void *ctx, float x, float y), void *ctx)
+{
+    (void)user;
+    return nt_world_props_explode_dead_in_rect(&g_world_props, cx, cy, hw, hh, on_ex, ctx);
 }
 
 static float world_cb_floor_friction(void *user, float x, float y)
@@ -452,6 +638,8 @@ static void regenerate_level(void)
         const uint8_t max_sub = (uint8_t)(ap ? ap->max_subarea : 1u);
         const float start_px = (float)g_level.start_x * 32.0f + 16.0f;
         const float start_py = (float)g_level.start_y * 32.0f + 16.0f;
+        nt_world_tiles_add_small_walls(&g_world_tiles, g_tiles, start_px, start_py,
+            max_sub, (uint16_t)g_loops, g_level_seed);
         nt_world_props_populate(&g_world_props, &g_world_tiles,
             g_tiles, MAP_W, MAP_H, start_px, start_py,
             (int16_t)current_area_id(), (uint8_t)g_subarea, max_sub, g_level_seed);
@@ -460,13 +648,32 @@ static void regenerate_level(void)
             start_px, start_py,
             g_level.struct_x0, g_level.struct_y0,
             g_level.struct_x1, g_level.struct_y1, g_level_seed);
+        if (current_area_id() == 100 && g_level.vault_statue_count > 0u) {
+            nt_world_props_populate_vault_statues(&g_world_props,
+                g_level.vault_statue_x, g_level.vault_statue_y,
+                g_level.vault_statue_count, (float)g_level.struct_x0 * 32.0f + 16.0f);
+        }
+        if (current_area_id() == 6) {
+            nt_world_props_populate_labs_servers(&g_world_props,
+                g_candidate_flags, MAP_W, MAP_H, start_px, start_py, g_level_seed);
+        }
+        /* GenCont/Destroy_0.gml:68,105-110: arrival PortalClear (64x64, +/-32px walls + TopPot <=20px)
+           runs identically on first game start and every area transition (does NOT destroy props). */
+        if (nt_world_tiles_portal_clear(&g_world_tiles, g_tiles, start_px, start_py, 32.0f,
+                g_level_seed ^ 0xA2210001u) > 0u) {
+            nt_world_props_on_terrain_destroyed(&g_world_props, start_px, start_py, 32.0f,
+                g_level_seed ^ 0xA2210002u, false);
+        }
+        nt_world_props_clear_top_decals_near(&g_world_props, start_px, start_py, 20.0f);
     }
     if (g_game_ready) {
         nt_game_set_level(&g_game, g_tiles, MAP_W, MAP_H,
             g_level.start_x, g_level.start_y);
+        nt_game_set_area_id(&g_game, (int16_t)current_area_id());
         nt_game_set_world_callbacks(&g_game, on_world_wall_destroy,
             world_cb_is_walkable, world_cb_is_wall, NULL);
         nt_game_set_floor_friction_cb(&g_game, world_cb_floor_friction);
+        nt_game_set_explode_props_cb(&g_game, world_cb_explode_dead_props);
         nt_game_reseed(&g_game, g_level_seed);
         {
             const NtAreaParams *area_params = current_area_params();
@@ -509,9 +716,34 @@ static void regenerate_level(void)
     }
 }
 
+static void unload_boss_sheets(void)
+{
+    if (g_boss_g1_sheet) { C2D_SpriteSheetFree(g_boss_g1_sheet); g_boss_g1_sheet = NULL; }
+    if (g_boss_throne_sheet) { C2D_SpriteSheetFree(g_boss_throne_sheet); g_boss_throne_sheet = NULL; }
+    if (g_boss_sheet) { C2D_SpriteSheetFree(g_boss_sheet); g_boss_sheet = NULL; }
+}
+
+static C2D_SpriteSheet ensure_boss_sheet(uint8_t sheet_idx)
+{
+    /* Lazy-load boss atlases on demand so Old 3DS linear RAM is not starved by 6 MiB of idle sheets. */
+    C2D_SpriteSheet *slot = (sheet_idx == 2u) ? &g_boss_g1_sheet :
+        ((sheet_idx == 1u) ? &g_boss_throne_sheet : &g_boss_sheet);
+    const char *path = (sheet_idx == 2u) ? nt_boss_fx_atlas.g1_romfs_path :
+        ((sheet_idx == 1u) ? nt_boss_throne_atlas_romfs_path : nt_boss_atlas_romfs_path);
+    if (!*slot && path) {
+        *slot = C2D_SpriteSheetLoad(path);
+        if (*slot) {
+            C2D_Image img = C2D_SpriteSheetGetImage(*slot, 0);
+            if (img.tex) C3D_TexSetFilter(img.tex, GPU_NEAREST, GPU_NEAREST);
+        }
+    }
+    return *slot;
+}
+
 static void unload_area_atlas(void)
 {
     unsigned fi;
+    unload_boss_sheets();
     for (fi = 0u; fi < 2u; ++fi) {
         if (g_fallback_sheets[fi]) C2D_SpriteSheetFree(g_fallback_sheets[fi]);
         g_fallback_sheets[fi] = NULL;
@@ -668,26 +900,24 @@ static void reset_run_to_desert_l0(void)
 
 static void advance_world_after_portal(void)
 {
-    /* Follows objects/GameCont/Other_5.gml:56-135 (main + secret area routes + loop increment). */
+    /* Follows objects/GameCont/Other_5.gml:30-116 via core nt_game_resolve_next_stage(). */
     const int from = current_area_id();
-    int target = 1;
-    int next_sub = 1;
+    const NtAreaParams *p = nt_area_params_find(from, (unsigned)g_subarea);
+    const int max_sub = p ? (int)p->max_subarea : 1;
+    int target = 1, next_sub = 1;
+    uint32_t next_loops = (uint32_t)g_loops;
     size_t i;
-    if (from == 0) { target = 1; next_sub = 1; }
-    else if (from >= 1 && from < 7) { target = from + 1; next_sub = 1; }
-    else if (from == 7) { target = 0; next_sub = 1; ++g_loops; }
-    else if (from == 101 || from == 103) { target = 3; next_sub = 3; } /* Oasis/Mansion -> 3-3 */
-    else if (from == 102) { target = 3; next_sub = 1; } /* Pizza Sewers -> 3-1 */
-    else if (from == 104) { target = 5; next_sub = 1; } /* Cursed Caves -> 5-1 */
-    else if (from == 105) { target = 5; next_sub = 3; } /* Jungle -> 5-3 */
-    else if (from == 106) { target = 0; next_sub = 1; ++g_loops; }
-    else { target = 1; next_sub = 1; }
+    nt_game_resolve_next_stage(&g_game, from, g_subarea, max_sub, next_loops,
+        &target, &next_sub, &next_loops);
+    nt_game_on_level_advance(&g_game, (uint16_t)target, (uint16_t)next_sub);
+    g_loops = (unsigned)next_loops;
     for (i = 0; i < g_area_id_count; ++i)
         if (g_area_ids[i] == target) { g_area_index = (int)i; break; }
     if (i == g_area_id_count) g_area_index = 0;
     g_subarea = next_sub;
     g_loading_frames = LOADING_FRAMES;
-    g_transition_pending = true; g_transition_load_atlas = true;
+    g_transition_pending = true;
+    g_transition_load_atlas = (from != current_area_id());
     g_transition_stage = 0; g_transition_from = from;
     g_transition_to = current_area_id();
 }
@@ -843,17 +1073,221 @@ static void draw_wall_outline_cropped(unsigned frame_idx, NtWallOutlineRect rc,
     ++g_sprites_drawn_frame;
 }
 
+typedef struct DeferredRavenDraw {
+    const char *name;
+    float sx, sy, angle, image_index;
+} DeferredRavenDraw;
+static DeferredRavenDraw g_deferred_ravens[8];
+static size_t g_deferred_raven_count = 0u;
+
+static void draw_player_back_weapon(float sx, float sy, float facing,
+    const NtAreaAtlas *atlas)
+{
+    /* objects/Player/Draw_0.gml:54-57: draw secondary weapon on player's back (silver tint, 90 + 15*right). */
+    const NtWeaponData *bwep = nt_game_secondary_weapon(&g_game);
+    unsigned frame = atlas->revolver_frame;
+    int16_t ox = atlas->revolver_origin_x, oy = atlas->revolver_origin_y;
+    C2D_Sprite gun;
+    C2D_ImageTint tint;
+    if (!bwep || !atlas || !g_sheet || g_game.player_race_id == 7u) return; /* Steroids dual-wields */
+    if (bwep->id == 4u) { frame = atlas->machinegun_frame; ox = atlas->machinegun_origin_x; oy = atlas->machinegun_origin_y; }
+    else if (bwep->id == 5u) { frame = atlas->shotgun_frame; ox = atlas->shotgun_origin_x; oy = atlas->shotgun_origin_y; }
+    else if (bwep->id == 6u) { frame = atlas->crossbow_frame; ox = atlas->crossbow_origin_x; oy = atlas->crossbow_origin_y; }
+    else if (bwep->id == 7u) { frame = atlas->grenade_launcher_frame; ox = atlas->grenade_launcher_origin_x; oy = atlas->grenade_launcher_origin_y; }
+    else if (bwep->id == 34u) { frame = atlas->plasma_gun_frame; ox = atlas->plasma_gun_origin_x; oy = atlas->plasma_gun_origin_y; }
+    else if (bwep->id == 13u) { frame = atlas->shovel_frame; ox = atlas->shovel_origin_x; oy = atlas->shovel_origin_y; }
+    C2D_SpriteFromSheet(&gun, g_sheet, frame);
+    if (!gun.image.subtex) return;
+    C2D_SpriteSetCenter(&gun, gun.image.subtex->width ?
+        (float)ox / gun.image.subtex->width : 0.5f,
+        gun.image.subtex->height ? (float)oy / gun.image.subtex->height : 0.5f);
+    C2D_SpriteSetPos(&gun, sx - facing * 2.0f * NT_WORLD_SCALE, sy);
+    C2D_SpriteSetScale(&gun, NT_WORLD_SCALE, facing < 0.0f ? -NT_WORLD_SCALE : NT_WORLD_SCALE);
+    C2D_SpriteSetRotation(&gun, -(90.0f + 15.0f * facing) * 0.01745329252f);
+    /* Player/Draw_0.gml:56: c_silver multiplicative tint (blend=0.0f preserves crisp black outlines). */
+    C2D_PlainImageTint(&tint, C2D_Color32(192, 192, 192, 255), 0.0f);
+    C2D_DrawSpriteTinted(&gun, &tint);
+}
+
+#define NT_WEP_CARD_X 76.0f
+#define NT_WEP_CARD_Y 92.0f
+#define NT_WEP_CARD_W 168.0f
+#define NT_WEP_CARD_H 88.0f
+
+static float nt_font_measure_width(float scale, const char *str)
+{
+    float w = 0.0f, max_w = 0.0f;
+    const unsigned char *p = (const unsigned char *)str;
+    if (!str) return 0.0f;
+    while (*p) {
+        uint16_t code;
+        const NtFontGlyph *g;
+        if (*p == '@' && p[1] != '\0') { p += 2; continue; }
+        if (*p == '\n') { if (w > max_w) max_w = w; w = 0.0f; ++p; continue; }
+        if ((*p & 0xE0u) == 0xC0u && p[1]) {
+            code = (uint16_t)(((*p & 0x1Fu) << 6) | (p[1] & 0x3Fu));
+            p += 2;
+        } else {
+            code = *p++;
+        }
+        g = nt_font_glyph_find(code);
+        w += (float)(g ? g->shift : 6u) * scale;
+    }
+    return w > max_w ? w : max_w;
+}
+
+static void draw_nt_font_text(float x, float y, float scale, const char *str, u32 default_col)
+{
+    /* Renders text using original GML fntM1 bitmap glyphs (nt3ds_font.t3x) with 1px black drop-shadow
+       and GML @r/@g/@y/@w/@s/@b/@p color codes (draw_text_nt). */
+    float cx = x, cy = y;
+    u32 col = default_col;
+    const unsigned char *p = (const unsigned char *)str;
+    const size_t sheet_cnt = g_font_sheet ? C2D_SpriteSheetCount(g_font_sheet) : 0u;
+    if (!str || !g_font_sheet || !sheet_cnt) return;
+    while (*p) {
+        uint16_t code;
+        const NtFontGlyph *g;
+        if (*p == '@' && p[1] != '\0') {
+            unsigned char c = p[1];
+            if (c == 'r') col = C2D_Color32(255, 80, 80, 255);
+            else if (c == 'g') col = C2D_Color32(110, 245, 110, 255);
+            else if (c == 'y') col = C2D_Color32(255, 235, 90, 255);
+            else if (c == 'w') col = C2D_Color32(255, 255, 255, 255);
+            else if (c == 's') col = C2D_Color32(195, 210, 225, 255);
+            else if (c == 'b') col = C2D_Color32(110, 185, 255, 255);
+            else if (c == 'p') col = C2D_Color32(210, 130, 255, 255);
+            p += 2;
+            continue;
+        }
+        if (*p == '\n') { cx = x; cy += 9.0f * scale; ++p; continue; }
+        if ((*p & 0xE0u) == 0xC0u && p[1]) {
+            code = (uint16_t)(((*p & 0x1Fu) << 6) | (p[1] & 0x3Fu));
+            p += 2;
+        } else {
+            code = *p++;
+        }
+        g = nt_font_glyph_find(code);
+        if (!g && code >= 'a' && code <= 'z') g = nt_font_glyph_find((uint16_t)(code - 32u));
+        if (g && g->code != 32u && g->frame < sheet_cnt) {
+            C2D_Sprite sp;
+            C2D_ImageTint sh_t, fg_t;
+            C2D_SpriteFromSheet(&sp, g_font_sheet, g->frame);
+            if (sp.image.subtex) {
+                C2D_SpriteSetDepth(&sp, 0.96f);
+                C2D_SpriteSetScale(&sp, scale, scale);
+                C2D_PlainImageTint(&sh_t, C2D_Color32(0, 0, 0, 255), 1.0f);
+                C2D_SpriteSetPos(&sp, cx + (float)g->offset * scale + scale, cy + scale);
+                C2D_DrawSpriteTinted(&sp, &sh_t);
+                C2D_PlainImageTint(&fg_t, col, 1.0f);
+                C2D_SpriteSetPos(&sp, cx + (float)g->offset * scale, cy);
+                C2D_DrawSpriteTinted(&sp, &fg_t);
+            }
+        }
+        cx += (float)(g ? g->shift : 6u) * scale;
+    }
+}
+
+static void draw_colored_gml_text(float x, float y, float z, float scale, const char *str, u32 default_col)
+{
+    (void)z;
+    if (g_font_sheet) {
+        draw_nt_font_text(x, y, scale * 2.5f, str, default_col);
+        return;
+    }
+    /* Fallback to system font if nt3ds_font.t3x failed to load. */
+    {
+        float cx = x;
+        u32 col = default_col;
+        char seg[96];
+        const char *p = str;
+        if (!str) return;
+        while (*p) {
+            size_t len = 0u;
+            if (*p == '@' && p[1] != '\0') {
+                char c = p[1];
+                if (c == 'r') col = C2D_Color32(255, 80, 80, 255);
+                else if (c == 'g') col = C2D_Color32(110, 245, 110, 255);
+                else if (c == 'y') col = C2D_Color32(255, 235, 90, 255);
+                else if (c == 'w') col = C2D_Color32(255, 255, 255, 255);
+                else if (c == 's') col = C2D_Color32(195, 210, 225, 255);
+                else if (c == 'b') col = C2D_Color32(110, 185, 255, 255);
+                else if (c == 'p') col = C2D_Color32(210, 130, 255, 255);
+                p += 2;
+                continue;
+            }
+            while (*p && *p != '@' && len + 1u < sizeof(seg)) seg[len++] = *p++;
+            seg[len] = '\0';
+            if (len > 0u) {
+                C2D_Text t;
+                float w = 0.0f, h = 0.0f;
+                C2D_TextBufClear(g_text_buffer);
+                C2D_TextParse(&t, g_text_buffer, seg);
+                C2D_TextGetDimensions(&t, scale, scale, &w, &h);
+                C2D_DrawText(&t, C2D_WithColor, cx, y, 0.2f, scale, scale, col);
+                cx += w;
+            }
+        }
+    }
+}
+
+static void draw_touch_weapon_card(void)
+{
+    const NtWeaponData *w = nt_game_nearest_weapon_pickup(&g_game);
+    const NtWeaponAtlasEntry *wentry;
+    const float cx = NT_WEP_CARD_X + NT_WEP_CARD_W * 0.5f;
+    const float cy = NT_WEP_CARD_Y + NT_WEP_CARD_H * 0.5f - 4.0f;
+    if (!w) return;
+    /* Frameless centered large weapon sprite + name in original game font (fntM1), NO black box! */
+    wentry = nt_weapon_atlas_find_id(w->id);
+    if (g_weapon_sheet && wentry && wentry->count &&
+        wentry->frame < C2D_SpriteSheetCount(g_weapon_sheet)) {
+        C2D_Sprite sp;
+        C2D_SpriteFromSheet(&sp, g_weapon_sheet, wentry->frame);
+        if (sp.image.subtex && sp.image.subtex->width && sp.image.subtex->height) {
+            float sc = fminf(148.0f / (float)sp.image.subtex->width, 54.0f / (float)sp.image.subtex->height);
+            if (sc > 3.2f) sc = 3.2f;
+            C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+            C2D_SpriteSetPos(&sp, cx, cy);
+            C2D_SpriteSetScale(&sp, sc, sc);
+            C2D_DrawSprite(&sp);
+        }
+    }
+    if (g_font_sheet) {
+        const float tw = (float)strlen(w->name) * 6.0f;
+        draw_nt_font_text(cx - tw * 0.5f, NT_WEP_CARD_Y + NT_WEP_CARD_H - 14.0f, 1.0f, w->name,
+            w->is_golden ? C2D_Color32(255, 230, 95, 255) : C2D_Color32(255, 245, 210, 255));
+    } else {
+        C2D_Text txt;
+        C2D_TextBufClear(g_text_buffer);
+        C2D_TextParse(&txt, g_text_buffer, w->name);
+        C2D_DrawText(&txt, C2D_WithColor, NT_WEP_CARD_X + 8.0f, NT_WEP_CARD_Y + NT_WEP_CARD_H - 14.0f, 0.3f,
+            0.38f, 0.38f, w->is_golden ? C2D_Color32(255, 230, 95, 255) : C2D_Color32(255, 245, 210, 255));
+    }
+}
+
 static void draw_player_weapon(float sx, float sy, float angle,
     const NtAreaAtlas *atlas)
 {
-    const NtWeaponData *weapon = nt_game_current_weapon(&g_game);
+    const NtWeaponData *weapon;
     const float recoil = g_game.weapon_recoil * NT_WORLD_SCALE;
+    const NtWeaponAtlasEntry *wentry;
+    C2D_SpriteSheet wsheet = g_sheet;
     unsigned frame = atlas->revolver_frame;
+    if (g_game.players[0].active && g_game.players[0].unarmed) return;
+    weapon = nt_game_current_weapon(&g_game);
+    wentry = weapon ? nt_weapon_atlas_find_id(weapon->id) : NULL;
     int16_t ox = atlas->revolver_origin_x, oy = atlas->revolver_origin_y;
     C2D_Sprite gun;
     sx -= cosf(angle * 0.01745329252f) * recoil;
     sy += sinf(angle * 0.01745329252f) * recoil;
-    if (weapon && weapon->id == 4u) {
+    if (g_weapon_sheet && wentry && wentry->count &&
+        wentry->frame < C2D_SpriteSheetCount(g_weapon_sheet)) {
+        wsheet = g_weapon_sheet;
+        frame = wentry->frame;
+        ox = wentry->origin_x;
+        oy = wentry->origin_y;
+    } else if (weapon && weapon->id == 4u) {
         frame = atlas->machinegun_frame;
         ox = atlas->machinegun_origin_x; oy = atlas->machinegun_origin_y;
     } else if (weapon && weapon->id == 5u) {
@@ -870,13 +1304,15 @@ static void draw_player_weapon(float sx, float sy, float angle,
     }
     float norm = fmodf(angle, 360.0f);
     if (norm < 0.0f) norm += 360.0f;
-    C2D_SpriteFromSheet(&gun, g_sheet, frame);
+    if (!wsheet || frame >= C2D_SpriteSheetCount(wsheet)) return;
+    C2D_SpriteFromSheet(&gun, wsheet, frame);
+    if (!gun.image.subtex) return;
     C2D_SpriteSetCenter(&gun, gun.image.subtex->width ?
         (float)ox / gun.image.subtex->width : 0.5f,
         gun.image.subtex->height ? (float)oy / gun.image.subtex->height : 0.5f);
     /* C2D_SpriteSetCenter already aligns (ox, oy) to (sx, sy); do not double-subtract! */
     C2D_SpriteSetPos(&gun, sx, sy);
-    if (weapon && weapon->id == 13u) {
+    if (weapon && weapon->is_melee) {
         /* Player/Draw_0.gml:29-31,108-111: melee uses wepflip & +-120 deg wepangle! */
         const float melee_ang = norm + (g_game.player_melee_flip < 0 ? -120.0f : 120.0f);
         C2D_SpriteSetScale(&gun, NT_WORLD_SCALE,
@@ -945,6 +1381,7 @@ static bool draw_enemy_sprite(const char *name, NtGameDrawState state,
     } else {
         frame += (unsigned)image_index % count; /* objects/enemy/Create_0.gml:3 */
     }
+    if (!sheet || frame >= C2D_SpriteSheetCount(sheet)) return false;
     C2D_SpriteFromSheet(&sprite, sheet, frame);
     if (!sprite.image.subtex) return false;
     if (angle >= 500.0f) {
@@ -982,10 +1419,108 @@ static void render_animation_gallery(void)
             (g_language == NT_LANGUAGE_ES ? "GALERIA: ENEMIGOS (L/R: Seccion)" : "GALLERY: ENEMIES (L/R: Section)") :
         g_gallery_section == 1u ?
             (g_language == NT_LANGUAGE_ES ? "GALERIA: PERSONAJES (L/R: Seccion)" : "GALLERY: CHARACTERS (L/R: Section)") :
-            (g_language == NT_LANGUAGE_ES ? "GALERIA: PROPS (L/R: Seccion)" : "GALLERY: PROPS (L/R: Section)"));
+        g_gallery_section == 2u ?
+            (g_language == NT_LANGUAGE_ES ? "GALERIA: PROPS (L/R: Seccion)" : "GALLERY: PROPS (L/R: Section)") :
+        g_gallery_section == 3u ?
+            (g_language == NT_LANGUAGE_ES ? "GALERIA: ARMAS (L/R: Seccion)" : "GALLERY: WEAPONS (L/R: Section)") :
+            (g_language == NT_LANGUAGE_ES ? "GALERIA: MUTACIONES Y RADS (L/R)" : "GALLERY: MUTATIONS & RADS (L/R)"));
     C2D_DrawText(&text, C2D_WithColor, 12, 12, 0.5f, 0.54f, 0.54f,
         C2D_Color32(255, 245, 210, 255));
-    if (g_gallery_section == 2u && nt_prop_def_count) {
+    if (g_gallery_section == 4u) {
+        const unsigned total_m = (unsigned)NT_MUTATION_COUNT + 3u;
+        const unsigned idx = g_gallery_mutation % total_m;
+        if (idx < NT_MUTATION_COUNT) {
+            const NtMutationData *md = &nt_mutation_data[idx];
+            if (g_mutation_sheet && nt_mutation_atlas.skill_icon_count > md->id &&
+                (unsigned)(nt_mutation_atlas.skill_icon_frame + md->id) < C2D_SpriteSheetCount(g_mutation_sheet)) {
+                C2D_Sprite sp;
+                C2D_SpriteFromSheet(&sp, g_mutation_sheet, nt_mutation_atlas.skill_icon_frame + md->id);
+                if (sp.image.subtex) {
+                    C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                    C2D_SpriteSetPos(&sp, 200.0f, 108.0f);
+                    C2D_SpriteSetScale(&sp, 3.0f, 3.0f);
+                    C2D_DrawSprite(&sp);
+                }
+            }
+            snprintf(line, sizeof(line), "%u/%u %s", idx + 1u, total_m,
+                g_language == NT_LANGUAGE_ES ? md->name_es : md->name_en);
+            C2D_TextBufClear(g_text_buffer);
+            C2D_TextParse(&text, g_text_buffer, line);
+            C2D_DrawText(&text, C2D_WithColor, 10, 174, 0.5f, 0.44f, 0.44f,
+                C2D_Color32(160, 245, 160, 255));
+            C2D_TextBufClear(g_text_buffer);
+            C2D_TextParse(&text, g_text_buffer,
+                g_language == NT_LANGUAGE_ES ? md->desc_es : md->desc_en);
+            C2D_DrawText(&text, C2D_WithColor, 10, 196, 0.5f, 0.40f, 0.40f,
+                C2D_Color32(235, 242, 250, 255));
+        } else {
+            const unsigned ridx = idx - NT_MUTATION_COUNT;
+            unsigned base = ridx == 0u ? nt_mutation_atlas.rad_frame :
+                (ridx == 1u ? nt_mutation_atlas.big_rad_frame : nt_mutation_atlas.exp_bar_frame);
+            unsigned cnt = ridx == 0u ? nt_mutation_atlas.rad_count :
+                (ridx == 1u ? nt_mutation_atlas.big_rad_count : nt_mutation_atlas.exp_bar_count);
+            if (g_mutation_sheet && cnt && base < C2D_SpriteSheetCount(g_mutation_sheet)) {
+                C2D_Sprite sp;
+                unsigned f = ((unsigned)(g_enemy_anim_accum * 0.5f)) % cnt;
+                C2D_SpriteFromSheet(&sp, g_mutation_sheet, base + f);
+                if (sp.image.subtex) {
+                    C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                    C2D_SpriteSetPos(&sp, 200.0f, 108.0f);
+                    C2D_SpriteSetScale(&sp, 3.5f, 3.5f);
+                    C2D_DrawSprite(&sp);
+                }
+            }
+            snprintf(line, sizeof(line), "%u/%u %s", idx + 1u, total_m,
+                ridx == 0u ? "RAD (+1 XP)" : (ridx == 1u ? "BIG RAD (+10 XP)" : "EXP BAR (0..16)"));
+            C2D_TextBufClear(g_text_buffer);
+            C2D_TextParse(&text, g_text_buffer, line);
+            C2D_DrawText(&text, C2D_WithColor, 10, 174, 0.5f, 0.44f, 0.44f,
+                C2D_Color32(130, 255, 130, 255));
+        }
+        C2D_TextBufClear(g_text_buffer);
+        C2D_TextParse(&text, g_text_buffer,
+            g_language == NT_LANGUAGE_ES ? "L/R seccion | Izq/Der mutacion/rad" : "L/R section | Left/Right mutation/rad");
+        C2D_DrawText(&text, C2D_WithColor, 10, 218, 0.5f, 0.40f, 0.40f,
+            C2D_Color32(175, 205, 225, 255));
+    } else if (g_gallery_section == 3u && nt_arsenal_weapon_count) {
+        const NtWeaponData *wd = &nt_arsenal_weapons[g_gallery_weapon % nt_arsenal_weapon_count];
+        const NtWeaponAtlasEntry *wspr = nt_weapon_atlas_find_id(wd->id);
+        if (g_weapon_sheet && wspr && wspr->count && wspr->frame < C2D_SpriteSheetCount(g_weapon_sheet)) {
+            C2D_Sprite sprite;
+            const unsigned frame = (g_gallery_state & 1u) && wspr->count > 1u ? 1u : 0u;
+            C2D_SpriteFromSheet(&sprite, g_weapon_sheet, wspr->frame + frame);
+            if (sprite.image.subtex) {
+                C2D_SpriteSetCenter(&sprite, 0.5f, 0.5f);
+                C2D_SpriteSetPos(&sprite, 200.0f, 110.0f);
+                C2D_SpriteSetScale(&sprite, 3.0f, 3.0f);
+                C2D_DrawSprite(&sprite);
+            }
+        }
+        snprintf(line, sizeof(line), "%u/%u %s (%s)",
+            (unsigned)(g_gallery_weapon % nt_arsenal_weapon_count) + 1u,
+            (unsigned)nt_arsenal_weapon_count, wd->name,
+            weapon_class_label(wd->ammo_type, g_language == NT_LANGUAGE_EN));
+        C2D_TextBufClear(g_text_buffer);
+        C2D_TextParse(&text, g_text_buffer, line);
+        C2D_DrawText(&text, C2D_WithColor, 10, 174, 0.5f, 0.44f, 0.44f,
+            C2D_Color32(235, 242, 250, 255));
+        snprintf(line, sizeof(line), "%s | Ld:%u Sp:%.0f Co:%u | %s",
+            wd->projectile_symbol, (unsigned)wd->reload_frames,
+            (double)wd->spread_degrees, (unsigned)wd->ammo_cost,
+            wd->implemented ? (g_language == NT_LANGUAGE_ES ? "ACTIVA" : "ACTIVE") :
+                              (g_language == NT_LANGUAGE_ES ? "PENDIENTE" : "PENDING"));
+        C2D_TextBufClear(g_text_buffer);
+        C2D_TextParse(&text, g_text_buffer, line);
+        C2D_DrawText(&text, C2D_WithColor, 10, 196, 0.5f, 0.42f, 0.42f,
+            wd->implemented ? C2D_Color32(160, 235, 170, 255) : C2D_Color32(245, 195, 130, 255));
+        C2D_TextBufClear(g_text_buffer);
+        C2D_TextParse(&text, g_text_buffer,
+            g_language == NT_LANGUAGE_ES ?
+                "L/R seccion | Izq/Der arma | Arr/Abj brillo" :
+                "L/R section | Left/Right weapon | Up/Down shine");
+        C2D_DrawText(&text, C2D_WithColor, 10, 218, 0.5f, 0.40f, 0.40f,
+            C2D_Color32(175, 205, 225, 255));
+    } else if (g_gallery_section == 2u && nt_prop_def_count) {
         const NtPropDef *pd = &nt_prop_defs[g_gallery_prop % nt_prop_def_count];
         const NtPropAtlasSprite *pspr = nt_area_prop_sprite_find(current_area_id(), pd->name);
         C2D_SpriteSheet wsheet = active_world_sheet();
@@ -1161,26 +1696,50 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
         return;
     case NT_GAME_DRAW_PORTAL:
         {
-            const NtAreaAtlas *atlas = current_atlas();
+            const NtPortalAtlasEntry *pentry = nt_portal_atlas_find(name);
             unsigned base = 0u, count = 0u, frame = (unsigned)floorf(angle);
             C2D_Sprite portal;
-            if (atlas && state == NT_GAME_STATE_FIRE) {
-                base = atlas->portal_spawn_frame; count = atlas->portal_spawn_count;
-            } else if (atlas && state == NT_GAME_STATE_FADE) {
-                base = atlas->portal_disappear_frame; count = atlas->portal_disappear_count;
-            } else if (atlas) {
-                base = atlas->portal_idle_frame; count = atlas->portal_idle_count;
+            if (g_portal_sheet && pentry) {
+                if (state == NT_GAME_STATE_FIRE) {
+                    base = pentry->spawn_frame; count = pentry->spawn_count;
+                } else if (state == NT_GAME_STATE_FADE) {
+                    base = pentry->disappear_frame; count = pentry->disappear_count;
+                } else {
+                    base = pentry->idle_frame; count = pentry->idle_count;
+                }
+                if (count) {
+                    if (frame >= count) frame = count - 1u;
+                    C2D_SpriteFromSheet(&portal, g_portal_sheet, base + frame);
+                    if (portal.image.subtex) {
+                        C2D_SpriteSetPos(&portal,
+                            sx - portal.image.subtex->width * NT_WORLD_SCALE * 0.5f,
+                            sy - portal.image.subtex->height * NT_WORLD_SCALE * 0.5f);
+                        C2D_SpriteSetScale(&portal, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                        C2D_DrawSprite(&portal);
+                        return;
+                    }
+                }
             }
-            if (atlas && g_sheet && count) {
-                if (frame >= count) frame = count - 1u;
-                C2D_SpriteFromSheet(&portal, g_sheet, base + frame);
-                if (portal.image.subtex) {
-                    C2D_SpriteSetPos(&portal,
-                        sx - portal.image.subtex->width * NT_WORLD_SCALE * 0.5f,
-                        sy - portal.image.subtex->height * NT_WORLD_SCALE * 0.5f);
-                    C2D_SpriteSetScale(&portal, NT_WORLD_SCALE, NT_WORLD_SCALE);
-                    C2D_DrawSprite(&portal);
-                    return;
+            {
+                const NtAreaAtlas *atlas = current_atlas();
+                if (atlas && state == NT_GAME_STATE_FIRE) {
+                    base = atlas->portal_spawn_frame; count = atlas->portal_spawn_count;
+                } else if (atlas && state == NT_GAME_STATE_FADE) {
+                    base = atlas->portal_disappear_frame; count = atlas->portal_disappear_count;
+                } else if (atlas) {
+                    base = atlas->portal_idle_frame; count = atlas->portal_idle_count;
+                }
+                if (atlas && g_sheet && count) {
+                    if (frame >= count) frame = count - 1u;
+                    C2D_SpriteFromSheet(&portal, g_sheet, base + frame);
+                    if (portal.image.subtex) {
+                        C2D_SpriteSetPos(&portal,
+                            sx - portal.image.subtex->width * NT_WORLD_SCALE * 0.5f,
+                            sy - portal.image.subtex->height * NT_WORLD_SCALE * 0.5f);
+                        C2D_SpriteSetScale(&portal, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                        C2D_DrawSprite(&portal);
+                        return;
+                    }
                 }
             }
         }
@@ -1191,6 +1750,22 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
         return;
     case NT_GAME_DRAW_ENEMY:
     case NT_GAME_DRAW_CORPSE:
+        if (kind == NT_GAME_DRAW_CORPSE && name && strcmp(name, "AllyDead") == 0 &&
+            g_char_sheet && nt_ability_atlas.ally_dead_count) {
+            unsigned df = (unsigned)floorf(image_index);
+            if (df >= nt_ability_atlas.ally_dead_count) df = nt_ability_atlas.ally_dead_count - 1u;
+            if (nt_ability_atlas.ally_dead_frame + df < C2D_SpriteSheetCount(g_char_sheet)) {
+                C2D_Sprite ac;
+                C2D_SpriteFromSheet(&ac, g_char_sheet, nt_ability_atlas.ally_dead_frame + df);
+                if (ac.image.subtex) {
+                    C2D_SpriteSetCenter(&ac, 0.5f, 0.5f);
+                    C2D_SpriteSetPos(&ac, sx, sy);
+                    C2D_SpriteSetScale(&ac, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                    C2D_DrawSprite(&ac);
+                    return;
+                }
+            }
+        }
         if (!draw_enemy_sprite(name, state, sx, sy, angle, image_index)) {
             const NtAreaAtlas *atlas = current_atlas();
             unsigned frame = 0u, count = 0u;
@@ -1273,10 +1848,30 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
         }
     case NT_GAME_DRAW_ENEMY_SIGHT:
         {
-            const float dx = cosf(angle * 0.01745329252f) * image_index * NT_WORLD_SCALE;
-            const float dy = -sinf(angle * 0.01745329252f) * image_index * NT_WORLD_SCALE;
-            C2D_DrawLine(sx, sy, C2D_Color32(245, 45, 45, 210), sx + dx, sy + dy,
-                C2D_Color32(245, 45, 45, 30), 1.5f, 0.44f);
+            /* Sniper/Draw_0.gml:4-14: sprLaserSight beam from rifle muzzle to Wall. */
+            const float rad = angle * 0.01745329252f;
+            const float ca = cosf(rad), sa = sinf(rad);
+            const float muzzle_off = 10.0f * NT_WORLD_SCALE;
+            const float mx = sx + ca * muzzle_off;
+            const float my = sy - sa * muzzle_off;
+            const float ray_len = (image_index > 10.0f ? (image_index - 10.0f) : 2.0f) * NT_WORLD_SCALE;
+            if (g_char_sheet && nt_charselect_atlas.laser_sight_count &&
+                nt_charselect_atlas.laser_sight_frame < C2D_SpriteSheetCount(g_char_sheet)) {
+                C2D_Sprite beam;
+                C2D_SpriteFromSheet(&beam, g_char_sheet, nt_charselect_atlas.laser_sight_frame);
+                if (beam.image.tex && beam.image.subtex && beam.image.subtex->width > 0) {
+                    const float w = (float)beam.image.subtex->width;
+                    C2D_SpriteSetCenter(&beam, 0.0f, 0.5f);
+                    C2D_SpriteSetPos(&beam, mx, my);
+                    C2D_SpriteSetScale(&beam, ray_len / w, NT_WORLD_SCALE);
+                    C2D_SpriteSetRotation(&beam, -rad);
+                    C2D_DrawSprite(&beam);
+                    return;
+                }
+            }
+            C2D_DrawLine(mx, my, C2D_Color32(255, 65, 70, 245),
+                mx + ca * ray_len, my - sa * ray_len,
+                C2D_Color32(255, 45, 50, 230), 1.5f, 0.45f);
             return;
         }
     case NT_GAME_DRAW_ENEMY_EXPLOSION:
@@ -1506,7 +2101,7 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
             float norm_aim = fmodf(angle, 360.0f);
             if (norm_aim < 0.0f) norm_aim += 360.0f;
             const bool weapon_back = norm_aim > 0.0f && norm_aim < 180.0f;
-            if (state == NT_GAME_STATE_DEAD) {
+            if (state == NT_GAME_STATE_DEAD && !(g_game.players[0].active && g_game.players[0].headless)) {
                 const unsigned elapsed = nt_base_character.death_animation_ticks -
                     g_game.player_death_animation_ticks;
                 unsigned frame = (unsigned)((float)elapsed * 0.4f);
@@ -1526,6 +2121,28 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
                     C2D_DrawSprite(&body);
                     return;
                 }
+            }
+            if (atlas && g_sheet && !g_game.portal_sucking) {
+                const float pfacing = (norm_aim > 90.0f && norm_aim < 270.0f) ? -1.0f : 1.0f;
+                const NtWeaponData *cur_w = nt_game_current_weapon(&g_game);
+                /* Player/Draw_0.gml:69-83: red laser sight for ALL Ammo.Bolts weapons except Disc Gun (26/100)! */
+                if (cur_w && cur_w->ammo_type == 3u && cur_w->id != 26u && cur_w->id != 100u && player) {
+                    const float lrad = angle * 0.01745329252f;
+                    const float ldx = cosf(lrad), ldy = -sinf(lrad);
+                    float dist = 0.0f;
+                    while (dist < 260.0f) {
+                        const float wx = player->x + ldx * dist;
+                        const float wy = player->y + ldy * dist;
+                        if (g_world_tiles_ready && !g_debug_map_mode &&
+                            nt_world_sub_is_wall(&g_world_tiles, (int)floorf(wx / 16.0f), (int)floorf(wy / 16.0f)))
+                            break;
+                        dist += 4.0f;
+                    }
+                    C2D_DrawLine(sx, sy, C2D_Color32(255, 45, 45, 180),
+                        sx + ldx * dist * NT_WORLD_SCALE, sy + ldy * dist * NT_WORLD_SCALE,
+                        C2D_Color32(255, 45, 45, 180), 1.5f, 0.12f);
+                }
+                draw_player_back_weapon(sx, sy, pfacing, atlas);
             }
             if (atlas && g_sheet && weapon_back) draw_player_weapon(sx, sy, angle, atlas);
             if (g_char_sheet && cspr) {
@@ -1560,12 +2177,34 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
                     body_ready = true;
                 }
             }
+            if (g_char_sheet && g_game.players[0].active && g_game.players[0].headless &&
+                nt_ability_atlas.chicken_hl_idle_count) {
+                unsigned f0 = nt_ability_atlas.chicken_hl_idle_frame;
+                unsigned fc = nt_ability_atlas.chicken_hl_idle_count;
+                unsigned fi = (unsigned)floorf(g_enemy_anim_accum) % fc;
+                if (state == NT_GAME_STATE_HURT && nt_ability_atlas.chicken_hl_hurt_count) {
+                    f0 = nt_ability_atlas.chicken_hl_hurt_frame;
+                    fc = nt_ability_atlas.chicken_hl_hurt_count;
+                    fi = (unsigned)floorf(image_index);
+                    if (fi >= fc) fi = fc - 1u;
+                } else if (walking && nt_ability_atlas.chicken_hl_walk_count) {
+                    f0 = nt_ability_atlas.chicken_hl_walk_frame;
+                    fc = nt_ability_atlas.chicken_hl_walk_count;
+                    fi = g_player_walk_frame % fc;
+                }
+                if (f0 + fi < C2D_SpriteSheetCount(g_char_sheet)) {
+                    C2D_SpriteFromSheet(&body, g_char_sheet, f0 + fi);
+                    body_ready = body.image.subtex != NULL;
+                }
+            }
             if (body_ready) {
                 C2D_SpriteSetCenter(&body, 0.5f, 0.5f);
                 C2D_SpriteSetPos(&body, sx, sy);
                 C2D_SpriteSetScale(&body, norm_aim > 90.0f && norm_aim < 270.0f ? -1.0f : 1.0f, 1.0f);
                 if (g_game.portal_sucking)
                     C2D_SpriteSetRotation(&body, -g_game.portal_entry_rotation * 0.01745329252f);
+                else if (g_game.players[0].active && g_game.players[0].roll_ticks > 0u)
+                    C2D_SpriteSetRotation(&body, g_game.players[0].roll_angle * 0.01745329252f);
                 C2D_DrawSprite(&body);
             } else {
                 C2D_DrawCircleSolid(sx, sy, 0.2f, nt_base_character.body_radius,
@@ -1573,6 +2212,133 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
             }
             if (atlas && g_sheet && !weapon_back && !g_game.portal_sucking)
                 draw_player_weapon(sx, sy, angle, atlas);
+            /* Player mutation sprites & FX (SubTopCont/Draw_0.gml:60-73, StrongSpiritRefill, HammerHead, GammaGuts, etc.) */
+            if (g_mutation_sheet && !g_game.portal_sucking) {
+                const size_t mcnt = C2D_SpriteSheetCount(g_mutation_sheet);
+                size_t fi;
+                /* Strong Spirit halo (SubTopCont/Draw_0.gml:61-68) */
+                if (nt_game_has_mutation(&g_game, NT_MUT_STRONG_SPIRIT) &&
+                    (g_game.strong_spirit_ready || g_game.strong_spirit_index < 8.0f) &&
+                    nt_mutation_atlas.strong_spirit_count) {
+                    unsigned sf = (unsigned)floorf(g_game.strong_spirit_index);
+                    if (sf >= nt_mutation_atlas.strong_spirit_count) sf = nt_mutation_atlas.strong_spirit_count - 1u;
+                    if ((unsigned)(nt_mutation_atlas.strong_spirit_frame + sf) < mcnt) {
+                        C2D_Sprite sp;
+                        C2D_SpriteFromSheet(&sp, g_mutation_sheet, nt_mutation_atlas.strong_spirit_frame + sf);
+                        if (sp.image.subtex) {
+                            C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                            C2D_SpriteSetPos(&sp, sx, sy + (-2.0f + sinf(g_game.strong_spirit_anim)) * NT_WORLD_SCALE);
+                            C2D_SpriteSetScale(&sp, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                            C2D_DrawSprite(&sp);
+                        }
+                    }
+                }
+                /* Hammerhead charging aura while pushing against a wall (SubTopCont/Draw_0.gml:70-72) */
+                if (nt_game_has_mutation(&g_game, NT_MUT_HAMMERHEAD) &&
+                    g_game.hammerhead_charges > 0u && g_game.hammerhead_hold > 0.0f &&
+                    nt_mutation_atlas.hammer_head_near_count) {
+                    unsigned hf = ((unsigned)(g_game.hammerhead_hold * 0.4f)) % nt_mutation_atlas.hammer_head_near_count;
+                    if ((unsigned)(nt_mutation_atlas.hammer_head_near_frame + hf) < mcnt) {
+                        C2D_Sprite sp;
+                        C2D_SpriteFromSheet(&sp, g_mutation_sheet, nt_mutation_atlas.hammer_head_near_frame + hf);
+                        if (sp.image.subtex) {
+                            C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                            C2D_SpriteSetPos(&sp, sx, sy);
+                            C2D_SpriteSetScale(&sp, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                            C2D_DrawSprite(&sp);
+                        }
+                    }
+                }
+                /* Transient player/world mutation proc FX */
+                for (fi = 0; fi < NT_GAME_PLAYER_FX_CAPACITY; ++fi) {
+                    const NtPlayerFx *fx = &g_game.player_fx[fi];
+                    unsigned base = 0u, cnt = 0u, fr;
+                    float fxsx, fxsy;
+                    if (fx->kind == NT_PFX_NONE) continue;
+                    switch (fx->kind) {
+                        case NT_PFX_STRONG_SPIRIT_REFILL: base = nt_mutation_atlas.strong_spirit_refill_frame; cnt = nt_mutation_atlas.strong_spirit_refill_count; break;
+                        case NT_PFX_HAMMERHEAD:           base = nt_mutation_atlas.hammer_head_frame; cnt = nt_mutation_atlas.hammer_head_count; break;
+                        case NT_PFX_GAMMA_GUTS:           base = nt_mutation_atlas.gamma_guts_frame; cnt = nt_mutation_atlas.gamma_guts_count; break;
+                        case NT_PFX_BLOODLUST:            base = nt_mutation_atlas.blood_lust_frame; cnt = nt_mutation_atlas.blood_lust_count; break;
+                        case NT_PFX_SHARP_TEETH:          base = nt_mutation_atlas.sharp_teeth_frame; cnt = nt_mutation_atlas.sharp_teeth_count; break;
+                        case NT_PFX_RECYCLE_GLAND:        base = nt_mutation_atlas.recycle_gland_frame; cnt = nt_mutation_atlas.recycle_gland_count; break;
+                        case NT_PFX_LUCKY_SHOT:           base = nt_mutation_atlas.lucky_shot_frame; cnt = nt_mutation_atlas.lucky_shot_count; break;
+                        case NT_PFX_RABBIT_PAW:           base = nt_mutation_atlas.rabbit_paw_frame; cnt = nt_mutation_atlas.rabbit_paw_count; break;
+                        case NT_PFX_IMPACT_WRISTS:        base = nt_mutation_atlas.impact_wrists_frame; cnt = nt_mutation_atlas.impact_wrists_count; break;
+                        default: break;
+                    }
+                    if (!cnt) continue;
+                    fr = (unsigned)floorf(fx->frame);
+                    if (fr >= cnt) fr = cnt - 1u;
+                    if (base + fr >= mcnt) continue;
+                    fxsx = fx->follow_player ? sx : (fx->x * NT_WORLD_SCALE - context->camera_x);
+                    fxsy = fx->follow_player ? sy : (fx->y * NT_WORLD_SCALE - context->camera_y);
+                    {
+                        C2D_Sprite sp;
+                        C2D_SpriteFromSheet(&sp, g_mutation_sheet, base + fr);
+                        if (sp.image.subtex) {
+                            C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                            C2D_SpriteSetPos(&sp, fxsx, fxsy);
+                            C2D_SpriteSetScale(&sp, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                            C2D_DrawSprite(&sp);
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    case NT_GAME_DRAW_PLAYER_PROJ:
+        if (g_weapon_sheet && name) {
+            size_t pi;
+            const NtWeaponAtlasEntry *pe = NULL;
+            for (pi = 0; pi < nt_proj_atlas_count; ++pi) {
+                if (strcmp(nt_proj_atlas_entries[pi].sprite_symbol, name) == 0) {
+                    pe = &nt_proj_atlas_entries[pi];
+                    break;
+                }
+            }
+            if (pe && pe->count && pe->frame < C2D_SpriteSheetCount(g_weapon_sheet)) {
+                C2D_Sprite pr;
+                unsigned frame = (unsigned)floorf(image_index);
+                if (frame >= pe->count) frame = frame % pe->count;
+                C2D_SpriteFromSheet(&pr, g_weapon_sheet, pe->frame + frame);
+                if (pr.image.subtex) {
+                    C2D_SpriteSetCenter(&pr, 0.5f, 0.5f);
+                    C2D_SpriteSetPos(&pr, sx, sy);
+                    C2D_SpriteSetScale(&pr, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                    C2D_SpriteSetRotation(&pr, -angle * 0.01745329252f);
+                    C2D_DrawSprite(&pr);
+                }
+            }
+        }
+        return;
+    case NT_GAME_DRAW_SMOKE:
+    case NT_GAME_DRAW_BOLT_TRAIL:
+    case NT_GAME_DRAW_PLASMA_TRAIL:
+    case NT_GAME_DRAW_DUST:
+    case NT_GAME_DRAW_MELEE_HIT_WALL:
+    case NT_GAME_DRAW_DEFLECT:
+        if (g_weapon_sheet) {
+            unsigned base = 0u, count = 0u;
+            if (kind == NT_GAME_DRAW_SMOKE) { base = nt_weapon_fx_atlas.smoke_frame; count = nt_weapon_fx_atlas.smoke_count; }
+            else if (kind == NT_GAME_DRAW_BOLT_TRAIL) { base = nt_weapon_fx_atlas.bolt_trail_frame; count = nt_weapon_fx_atlas.bolt_trail_count; }
+            else if (kind == NT_GAME_DRAW_PLASMA_TRAIL) { base = nt_weapon_fx_atlas.plasma_trail_frame; count = nt_weapon_fx_atlas.plasma_trail_count; }
+            else if (kind == NT_GAME_DRAW_DUST) { base = nt_weapon_fx_atlas.dust_frame; count = nt_weapon_fx_atlas.dust_count; }
+            else if (kind == NT_GAME_DRAW_MELEE_HIT_WALL) { base = nt_weapon_fx_atlas.melee_hit_wall_frame; count = nt_weapon_fx_atlas.melee_hit_wall_count; }
+            else if (kind == NT_GAME_DRAW_DEFLECT) { base = nt_weapon_fx_atlas.deflect_frame; count = nt_weapon_fx_atlas.deflect_count; }
+            if (count && base < C2D_SpriteSheetCount(g_weapon_sheet)) {
+                C2D_Sprite fx;
+                unsigned frame = (unsigned)floorf(image_index);
+                if (frame >= count) frame = count - 1u;
+                C2D_SpriteFromSheet(&fx, g_weapon_sheet, base + frame);
+                if (fx.image.subtex) {
+                    C2D_SpriteSetCenter(&fx, 0.5f, 0.5f);
+                    C2D_SpriteSetPos(&fx, sx, sy);
+                    C2D_SpriteSetScale(&fx, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                    C2D_SpriteSetRotation(&fx, -angle * 0.01745329252f);
+                    C2D_DrawSprite(&fx);
+                }
+            }
         }
         return;
     case NT_GAME_DRAW_PICKUP_FADE:
@@ -1656,6 +2422,8 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
                     image_index * NT_WORLD_SCALE : NT_WORLD_SCALE;
                 if (count > 1u && kind != NT_GAME_DRAW_GRENADE && kind != NT_GAME_DRAW_PLASMA)
                     frame += (unsigned)floorf(image_index) % count;
+                else if (kind == NT_GAME_DRAW_PLASMA && count > 1u)
+                    frame += ((unsigned)g_enemy_anim_accum & 1u); /* PlasmaBall/Create_0.gml:11 animate 0..1 */
                 C2D_SpriteFromSheet(&projectile, g_sheet, frame);
                 if (projectile.image.subtex) {
                     C2D_SpriteSetCenter(&projectile, 0.5f, 0.5f);
@@ -1718,6 +2486,43 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
                 return;
             }
             {
+                const NtWeaponAtlasEntry *wentry = name ? nt_weapon_atlas_find_sprite(name) : NULL;
+                if (g_weapon_sheet && wentry && wentry->count &&
+                    wentry->frame < C2D_SpriteSheetCount(g_weapon_sheet)) {
+                    C2D_Sprite gun;
+                    const unsigned anim = (unsigned)floorf(image_index) % wentry->count;
+                    C2D_SpriteFromSheet(&gun, g_weapon_sheet, wentry->frame + anim);
+                    if (gun.image.subtex) {
+                        C2D_SpriteSetCenter(&gun,
+                            gun.image.subtex->width ? (float)wentry->origin_x / gun.image.subtex->width : 0.5f,
+                            gun.image.subtex->height ? (float)wentry->origin_y / gun.image.subtex->height : 0.5f);
+                        C2D_SpriteSetScale(&gun, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                        C2D_SpriteSetRotation(&gun, -angle * 0.01745329252f);
+                        /* WepPickup/Draw_0.gml:12-17: 1px white outline during glint while ammo==true */
+                        if (state == NT_GAME_STATE_FIRE && image_index > 1.0f && wentry->count > 1u) {
+                            C2D_Sprite out_sp;
+                            C2D_ImageTint wt;
+                            C2D_SpriteFromSheet(&out_sp, g_weapon_sheet, wentry->frame + 1u);
+                            if (out_sp.image.subtex) {
+                                C2D_SpriteSetCenter(&out_sp,
+                                    out_sp.image.subtex->width ? (float)wentry->origin_x / out_sp.image.subtex->width : 0.5f,
+                                    out_sp.image.subtex->height ? (float)wentry->origin_y / out_sp.image.subtex->height : 0.5f);
+                                C2D_SpriteSetScale(&out_sp, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                                C2D_SpriteSetRotation(&out_sp, -angle * 0.01745329252f);
+                                C2D_PlainImageTint(&wt, C2D_Color32(255, 255, 255, 255), 1.0f);
+                                C2D_SpriteSetPos(&out_sp, sx - 1.0f, sy); C2D_DrawSpriteTinted(&out_sp, &wt);
+                                C2D_SpriteSetPos(&out_sp, sx + 1.0f, sy); C2D_DrawSpriteTinted(&out_sp, &wt);
+                                C2D_SpriteSetPos(&out_sp, sx, sy - 1.0f); C2D_DrawSpriteTinted(&out_sp, &wt);
+                                C2D_SpriteSetPos(&out_sp, sx, sy + 1.0f); C2D_DrawSpriteTinted(&out_sp, &wt);
+                            }
+                        }
+                        C2D_SpriteSetPos(&gun, sx, sy);
+                        C2D_DrawSprite(&gun);
+                        return;
+                    }
+                }
+            }
+            {
                 unsigned frame = atlas ? atlas->revolver_frame : 0u;
                 unsigned count = atlas ? atlas->revolver_count : 0u;
                 int16_t ox = atlas ? atlas->revolver_origin_x : 0;
@@ -1754,6 +2559,36 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
             const NtAreaAtlas *atlas = current_atlas();
             unsigned frame = 0u, count = 0u;
             int16_t ox = 8, oy = 8;
+            if (name && strcmp(name, "RogueChest") == 0 && g_char_sheet &&
+                nt_ability_atlas.rogue_chest_count &&
+                nt_ability_atlas.rogue_chest_frame < C2D_SpriteSheetCount(g_char_sheet)) {
+                C2D_Sprite chest;
+                C2D_SpriteFromSheet(&chest, g_char_sheet,
+                    nt_ability_atlas.rogue_chest_frame +
+                    ((unsigned)floorf(image_index) % nt_ability_atlas.rogue_chest_count));
+                if (chest.image.subtex) {
+                    C2D_SpriteSetCenter(&chest, 0.5f, 0.5f);
+                    C2D_SpriteSetPos(&chest, sx, sy);
+                    C2D_SpriteSetScale(&chest, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                    C2D_DrawSprite(&chest);
+                    return;
+                }
+            }
+            if (name && strcmp(name, "GoldChest") == 0 && g_weapon_sheet &&
+                nt_weapon_fx_atlas.gold_chest_count &&
+                nt_weapon_fx_atlas.gold_chest_frame < C2D_SpriteSheetCount(g_weapon_sheet)) {
+                C2D_Sprite chest;
+                C2D_SpriteFromSheet(&chest, g_weapon_sheet,
+                    nt_weapon_fx_atlas.gold_chest_frame +
+                    ((unsigned)floorf(image_index) % nt_weapon_fx_atlas.gold_chest_count));
+                if (chest.image.subtex) {
+                    C2D_SpriteSetCenter(&chest, 0.5f, 0.5f);
+                    C2D_SpriteSetPos(&chest, sx, sy);
+                    C2D_SpriteSetScale(&chest, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                    C2D_DrawSprite(&chest);
+                    return;
+                }
+            }
             if (atlas && name) {
                 if (strcmp(name, "WeaponChest") == 0) { frame = atlas->chest_weapon_frame; count = atlas->chest_weapon_count; ox = atlas->chest_weapon_origin_x; oy = atlas->chest_weapon_origin_y; }
                 else if (strcmp(name, "BigWeaponChest") == 0) { frame = atlas->chest_weapon_big_frame; count = atlas->chest_weapon_big_count; ox = atlas->chest_weapon_big_origin_x; oy = atlas->chest_weapon_big_origin_y; }
@@ -1786,6 +2621,32 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
             const NtAreaAtlas *atlas = current_atlas();
             unsigned frame = 0u, count = 0u;
             int16_t ox = 8, oy = 8;
+            if (name && strcmp(name, "RogueChestOpen") == 0 && g_char_sheet &&
+                nt_ability_atlas.rogue_chest_open_count &&
+                nt_ability_atlas.rogue_chest_open_frame < C2D_SpriteSheetCount(g_char_sheet)) {
+                C2D_Sprite chest;
+                C2D_SpriteFromSheet(&chest, g_char_sheet, nt_ability_atlas.rogue_chest_open_frame);
+                if (chest.image.subtex) {
+                    C2D_SpriteSetCenter(&chest, 0.5f, 0.5f);
+                    C2D_SpriteSetPos(&chest, sx, sy);
+                    C2D_SpriteSetScale(&chest, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                    C2D_DrawSprite(&chest);
+                    return;
+                }
+            }
+            if (name && strcmp(name, "GoldChestOpen") == 0 && g_weapon_sheet &&
+                nt_weapon_fx_atlas.gold_chest_open_count &&
+                nt_weapon_fx_atlas.gold_chest_open_frame < C2D_SpriteSheetCount(g_weapon_sheet)) {
+                C2D_Sprite chest;
+                C2D_SpriteFromSheet(&chest, g_weapon_sheet, nt_weapon_fx_atlas.gold_chest_open_frame);
+                if (chest.image.subtex) {
+                    C2D_SpriteSetCenter(&chest, 0.5f, 0.5f);
+                    C2D_SpriteSetPos(&chest, sx, sy);
+                    C2D_SpriteSetScale(&chest, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                    C2D_DrawSprite(&chest);
+                    return;
+                }
+            }
             if (atlas && name) {
                 if (strcmp(name, "WeaponChestOpen") == 0) { frame = atlas->chest_weapon_open_frame; count = atlas->chest_weapon_open_count; ox = atlas->chest_weapon_origin_x; oy = atlas->chest_weapon_origin_y; }
                 else if (strcmp(name, "BigWeaponChestOpen") == 0) { frame = atlas->chest_weapon_big_open_frame; count = atlas->chest_weapon_big_open_count; ox = atlas->chest_weapon_big_origin_x; oy = atlas->chest_weapon_big_origin_y; }
@@ -1838,14 +2699,431 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
                 unsigned f = (unsigned)floorf(image_index) % atlas->revive_circle_count;
                 C2D_SpriteFromSheet(&rc, g_sheet, atlas->revive_circle_frame + f);
                 if (rc.image.subtex) {
-                    C2D_SpriteSetPos(&rc, sx - atlas->revive_circle_origin_x * NT_WORLD_SCALE,
-                        sy - atlas->revive_circle_origin_y * NT_WORLD_SCALE);
+                    C2D_SpriteSetCenter(&rc, 0.5f, 0.5f);
+                    C2D_SpriteSetPos(&rc, sx, sy);
                     C2D_SpriteSetScale(&rc, NT_WORLD_SCALE, NT_WORLD_SCALE);
                     C2D_DrawSprite(&rc);
+                    return;
                 }
             }
+            /* Red Necromancer summoning circle fallback when outside Area 6. */
+            C2D_DrawCircleSolid(sx, sy, 0.25f, 16.0f * NT_WORLD_SCALE, C2D_Color32(220, 15, 50, 125));
+            C2D_DrawCircleSolid(sx, sy, 0.26f, 10.0f * NT_WORLD_SCALE, C2D_Color32(255, 60, 80, 180));
             return;
         }
+    case NT_GAME_DRAW_RAD:
+    case NT_GAME_DRAW_BIG_RAD:
+    case NT_GAME_DRAW_RAD_EAT:
+    case NT_GAME_DRAW_LEVEL_UP:
+        if (g_mutation_sheet) {
+            unsigned base = 0u, count = 0u;
+            if (kind == NT_GAME_DRAW_RAD) { base = nt_mutation_atlas.rad_frame; count = nt_mutation_atlas.rad_count; }
+            else if (kind == NT_GAME_DRAW_BIG_RAD) { base = nt_mutation_atlas.big_rad_frame; count = nt_mutation_atlas.big_rad_count; }
+            else if (kind == NT_GAME_DRAW_LEVEL_UP) { base = nt_mutation_atlas.level_up_frame; count = nt_mutation_atlas.level_up_count; }
+            else if (kind == NT_GAME_DRAW_RAD_EAT) {
+                const bool big = name && strcmp(name, "BigRadEat") == 0;
+                const bool plut = (state == NT_GAME_STATE_FIRE);
+                if (big && plut) { base = nt_mutation_atlas.eat_big_rad_plut_frame; count = nt_mutation_atlas.eat_big_rad_plut_count; }
+                else if (big) { base = nt_mutation_atlas.eat_big_rad_frame; count = nt_mutation_atlas.eat_big_rad_count; }
+                else if (plut) { base = nt_mutation_atlas.eat_rad_plut_frame; count = nt_mutation_atlas.eat_rad_plut_count; }
+                else { base = nt_mutation_atlas.eat_rad_frame; count = nt_mutation_atlas.eat_rad_count; }
+            }
+            if (count && base < C2D_SpriteSheetCount(g_mutation_sheet)) {
+                C2D_Sprite sp;
+                unsigned frame = (unsigned)floorf(image_index);
+                if (kind == NT_GAME_DRAW_RAD || kind == NT_GAME_DRAW_BIG_RAD) frame %= count;
+                else if (frame >= count) frame = count - 1u;
+                C2D_SpriteFromSheet(&sp, g_mutation_sheet, base + frame);
+                if (sp.image.subtex) {
+                    C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                    C2D_SpriteSetPos(&sp, sx, sy);
+                    C2D_SpriteSetScale(&sp, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                    if (kind == NT_GAME_DRAW_RAD || kind == NT_GAME_DRAW_BIG_RAD)
+                        C2D_SpriteSetRotationDegrees(&sp, -angle);
+                    C2D_DrawSprite(&sp);
+                }
+            }
+        }
+        return;
+    case NT_GAME_DRAW_SMALL_EXPLOSION:
+    case NT_GAME_DRAW_GREEN_EXPLOSION:
+    case NT_GAME_DRAW_MEAT_EXPLOSION:
+    case NT_GAME_DRAW_BLOOD_STREAK:
+        if (g_weapon_sheet) {
+            unsigned base = 0u, count = 0u, frame;
+            if (kind == NT_GAME_DRAW_SMALL_EXPLOSION) { base = nt_weapon_fx_atlas.small_explosion_frame; count = nt_weapon_fx_atlas.small_explosion_count; }
+            else if (kind == NT_GAME_DRAW_GREEN_EXPLOSION) { base = nt_weapon_fx_atlas.green_explosion_frame; count = nt_weapon_fx_atlas.green_explosion_count; }
+            else if (kind == NT_GAME_DRAW_MEAT_EXPLOSION) { base = nt_weapon_fx_atlas.meat_explosion_frame; count = nt_weapon_fx_atlas.meat_explosion_count; }
+            else { base = nt_weapon_fx_atlas.blood_streak_frame; count = nt_weapon_fx_atlas.blood_streak_count; }
+            if (count && base < C2D_SpriteSheetCount(g_weapon_sheet)) {
+                C2D_Sprite sp;
+                frame = (unsigned)floorf(image_index);
+                if (frame >= count) frame = count - 1u;
+                if (base + frame < C2D_SpriteSheetCount(g_weapon_sheet)) {
+                    C2D_SpriteFromSheet(&sp, g_weapon_sheet, base + frame);
+                    if (sp.image.subtex) {
+                        C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                        C2D_SpriteSetPos(&sp, sx, sy);
+                        C2D_SpriteSetScale(&sp, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                        if (kind == NT_GAME_DRAW_BLOOD_STREAK)
+                            C2D_SpriteSetRotation(&sp, -angle * 0.01745329252f);
+                        C2D_DrawSprite(&sp);
+                    }
+                }
+            }
+        }
+        return;
+    case NT_GAME_DRAW_BOSS:
+        if (name) {
+            const NtBossData *bd = nt_boss_by_gml_name(name);
+            const NtBossAtlasEntry *ba = bd ? nt_boss_atlas_find(bd->id) : NULL;
+            C2D_SpriteSheet bsheet = ba ? ensure_boss_sheet(ba->sheet) : NULL;
+            if (ba && bsheet) {
+                const unsigned slot = (unsigned)state;
+                unsigned base = ba->idle_frame, count = ba->idle_count;
+                int16_t ox = ba->idle_origin_x, oy = ba->idle_origin_y;
+                if (slot == 3u && ba->dead_count) {
+                    base = ba->dead_frame; count = ba->dead_count;
+                    ox = ba->dead_origin_x; oy = ba->dead_origin_y;
+                } else if (slot == 8u && nt_boss_fx_atlas.sleep_hurt_count) {
+                    base = nt_boss_fx_atlas.sleep_hurt_frame; count = nt_boss_fx_atlas.sleep_hurt_count;
+                } else if (slot == 2u && ba->hurt_count) {
+                    base = ba->hurt_frame; count = ba->hurt_count;
+                    ox = ba->hurt_origin_x; oy = ba->hurt_origin_y;
+                } else if (slot == 4u && ba->fire_count) {
+                    base = ba->fire_frame; count = ba->fire_count;
+                } else if (slot == 5u && ba->sp1_count) {
+                    base = ba->sp1_frame; count = ba->sp1_count;
+                } else if (slot == 6u && ba->sp2_count) {
+                    base = ba->sp2_frame; count = ba->sp2_count;
+                } else if (slot == 7u && ba->sp3_count) {
+                    base = ba->sp3_frame; count = ba->sp3_count;
+                } else if (slot == 9u && ba->gun_count) {
+                    base = ba->gun_frame; count = ba->gun_count;
+                } else if (slot == 1u && ba->walk_count) {
+                    base = ba->walk_frame; count = ba->walk_count;
+                    ox = ba->walk_origin_x; oy = ba->walk_origin_y;
+                }
+                if (count > 0u) {
+                    unsigned f = (unsigned)floorf(image_index);
+                    if (slot == 3u) {
+                        if (f >= count) f = count - 1u;
+                    } else {
+                        f = f % count;
+                    }
+                    if (base + f < C2D_SpriteSheetCount(bsheet)) {
+                        C2D_Sprite bsp;
+                        C2D_SpriteFromSheet(&bsp, bsheet, base + f);
+                        if (bsp.image.subtex && bsp.image.subtex->width && bsp.image.subtex->height) {
+                            const float flip_x = (angle >= 90.0f && angle <= 270.0f) ? -NT_WORLD_SCALE : NT_WORLD_SCALE;
+                            C2D_SpriteSetCenter(&bsp,
+                                (float)ox / (float)bsp.image.subtex->width,
+                                (float)oy / (float)bsp.image.subtex->height);
+                            C2D_SpriteSetPos(&bsp, sx, sy);
+                            C2D_SpriteSetScale(&bsp, flip_x, NT_WORLD_SCALE);
+                            C2D_DrawSprite(&bsp);
+                            ++g_sprites_drawn_frame;
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    case NT_GAME_DRAW_BOSS_GUN:
+        if (name) {
+            C2D_SpriteSheet g1sheet = ensure_boss_sheet(2u);
+            const NtBossData *bd = nt_boss_by_gml_name(name);
+            const NtBossAtlasEntry *ba = bd ? nt_boss_atlas_find(bd->id) : NULL;
+            if (g1sheet && ba && ba->gun_count && ba->gun_frame < C2D_SpriteSheetCount(g1sheet)) {
+                C2D_Sprite gsp;
+                C2D_SpriteFromSheet(&gsp, g1sheet, ba->gun_frame);
+                if (gsp.image.subtex && gsp.image.subtex->width && gsp.image.subtex->height) {
+                    C2D_SpriteSetCenter(&gsp,
+                        (float)ba->gun_origin_x / (float)gsp.image.subtex->width,
+                        (float)ba->gun_origin_y / (float)gsp.image.subtex->height);
+                    C2D_SpriteSetPos(&gsp, sx, sy);
+                    C2D_SpriteSetScale(&gsp, NT_WORLD_SCALE, image_index < 0.0f ? -NT_WORLD_SCALE : NT_WORLD_SCALE);
+                    C2D_SpriteSetRotation(&gsp, -angle * 0.01745329252f);
+                    C2D_DrawSprite(&gsp);
+                    ++g_sprites_drawn_frame;
+                }
+            }
+        }
+        return;
+    case NT_GAME_DRAW_YUNG_CUZ:
+        {
+            C2D_SpriteSheet g1sheet = ensure_boss_sheet(2u);
+            if (g1sheet) {
+                const bool cry = (state == NT_GAME_STATE_HURT);
+                const unsigned base = cry ? nt_boss_fx_atlas.cuz_cry_frame : nt_boss_fx_atlas.cuz_idle_frame;
+                const unsigned cnt = cry ? nt_boss_fx_atlas.cuz_cry_count : nt_boss_fx_atlas.cuz_idle_count;
+                if (cnt > 0u) {
+                    const unsigned f = (unsigned)floorf(image_index) % cnt;
+                    if (base + f < C2D_SpriteSheetCount(g1sheet)) {
+                        C2D_Sprite csp;
+                        C2D_SpriteFromSheet(&csp, g1sheet, base + f);
+                        if (csp.image.subtex) {
+                            C2D_SpriteSetCenter(&csp, 0.5f, 0.5f);
+                            C2D_SpriteSetPos(&csp, sx, sy);
+                            C2D_SpriteSetScale(&csp, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                            C2D_DrawSprite(&csp);
+                            ++g_sprites_drawn_frame;
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    case NT_GAME_DRAW_BOSS_BLUE_FIRE:
+    case NT_GAME_DRAW_BIGDOG_MISSILE:
+        {
+            C2D_SpriteSheet g1sheet = ensure_boss_sheet(2u);
+            if (g1sheet) {
+                const unsigned base = (kind == NT_GAME_DRAW_BOSS_BLUE_FIRE) ?
+                    nt_boss_fx_atlas.blue_fire_frame : nt_boss_fx_atlas.bigdog_missile_frame;
+                const unsigned cnt = (kind == NT_GAME_DRAW_BOSS_BLUE_FIRE) ?
+                    nt_boss_fx_atlas.blue_fire_count : nt_boss_fx_atlas.bigdog_missile_count;
+                if (cnt > 0u) {
+                    const unsigned f = (unsigned)floorf(image_index) % cnt;
+                    if (base + f < C2D_SpriteSheetCount(g1sheet)) {
+                        C2D_Sprite fx;
+                        C2D_SpriteFromSheet(&fx, g1sheet, base + f);
+                        if (fx.image.subtex) {
+                            C2D_SpriteSetCenter(&fx, 0.5f, 0.5f);
+                            C2D_SpriteSetPos(&fx, sx, sy);
+                            C2D_SpriteSetScale(&fx, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                            C2D_SpriteSetRotation(&fx, -angle * 0.01745329252f);
+                            C2D_DrawSprite(&fx);
+                            ++g_sprites_drawn_frame;
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    case NT_GAME_DRAW_CRYSTAL_SHIELD:
+    case NT_GAME_DRAW_MIND_POWER:
+    case NT_GAME_DRAW_ROBOT_EAT:
+    case NT_GAME_DRAW_MONEY_FX:
+    case NT_GAME_DRAW_ROGUE_AMMO:
+    case NT_GAME_DRAW_ROGUE_EXPLOSION:
+    case NT_GAME_DRAW_TANGLE_SEED:
+    case NT_GAME_DRAW_TANGLE:
+    case NT_GAME_DRAW_ALLY:
+    case NT_GAME_DRAW_ALLY_BULLET:
+    case NT_GAME_DRAW_HORROR_BULLET:
+    case NT_GAME_DRAW_ROGUE_STRIKE:
+    case NT_GAME_DRAW_ALLY_GUN:
+    case NT_GAME_DRAW_ALLY_DAMAGE:
+        if (g_char_sheet) {
+            const size_t ccnt = C2D_SpriteSheetCount(g_char_sheet);
+            unsigned base = 0u, count = 0u;
+            if (kind == NT_GAME_DRAW_CRYSTAL_SHIELD) {
+                if (state == NT_GAME_STATE_FADE) { base = nt_ability_atlas.shield_dis_frame; count = nt_ability_atlas.shield_dis_count; }
+                else { base = nt_ability_atlas.shield_frame; count = nt_ability_atlas.shield_count; }
+            } else if (kind == NT_GAME_DRAW_MIND_POWER) { base = nt_ability_atlas.mind_power_frame; count = nt_ability_atlas.mind_power_count; }
+            else if (kind == NT_GAME_DRAW_ROBOT_EAT) { base = nt_ability_atlas.robot_eat_frame; count = nt_ability_atlas.robot_eat_count; }
+            else if (kind == NT_GAME_DRAW_MONEY_FX) { base = nt_ability_atlas.money_frame; count = nt_ability_atlas.money_count; }
+            else if (kind == NT_GAME_DRAW_ROGUE_AMMO) { base = nt_ability_atlas.rogue_ammo_frame; count = nt_ability_atlas.rogue_ammo_count; }
+            else if (kind == NT_GAME_DRAW_ROGUE_EXPLOSION) { base = nt_ability_atlas.rogue_explo_frame; count = nt_ability_atlas.rogue_explo_count; }
+            else if (kind == NT_GAME_DRAW_TANGLE_SEED) { base = nt_ability_atlas.tangle_seed_frame; count = nt_ability_atlas.tangle_seed_count; }
+            else if (kind == NT_GAME_DRAW_TANGLE) { base = nt_ability_atlas.tangle_frame; count = nt_ability_atlas.tangle_count; }
+            else if (kind == NT_GAME_DRAW_ALLY) {
+                if (state == NT_GAME_STATE_TELL && nt_ability_atlas.ally_appear_count) {
+                    base = nt_ability_atlas.ally_appear_frame; count = nt_ability_atlas.ally_appear_count;
+                } else if (state == NT_GAME_STATE_HURT && nt_ability_atlas.ally_hurt_count) {
+                    base = nt_ability_atlas.ally_hurt_frame; count = nt_ability_atlas.ally_hurt_count;
+                } else if (state == NT_GAME_STATE_WALK && nt_ability_atlas.ally_walk_count) {
+                    base = nt_ability_atlas.ally_walk_frame; count = nt_ability_atlas.ally_walk_count;
+                } else {
+                    base = nt_ability_atlas.ally_idle_frame; count = nt_ability_atlas.ally_idle_count;
+                }
+            }
+            else if (kind == NT_GAME_DRAW_ALLY_GUN) { base = nt_ability_atlas.ally_gun_frame; count = nt_ability_atlas.ally_gun_count; }
+            else if (kind == NT_GAME_DRAW_ALLY_DAMAGE) { base = nt_ability_atlas.ally_dmg_frame; count = nt_ability_atlas.ally_dmg_count; }
+            else if (kind == NT_GAME_DRAW_ALLY_BULLET) { base = nt_ability_atlas.ally_bullet_frame; count = nt_ability_atlas.ally_bullet_count; }
+            else if (kind == NT_GAME_DRAW_HORROR_BULLET) { base = nt_ability_atlas.horror_bullet_frame; count = nt_ability_atlas.horror_bullet_count; }
+            else if (kind == NT_GAME_DRAW_ROGUE_STRIKE) { base = nt_ability_atlas.rogue_strike_frame; count = nt_ability_atlas.rogue_strike_count; }
+            if (count > 0u) {
+                unsigned f = (unsigned)floorf(image_index);
+                /* Tangle/Other_7.gml:1-2: stops on last frame (no loop!). */
+                if (kind == NT_GAME_DRAW_CRYSTAL_SHIELD || kind == NT_GAME_DRAW_ROBOT_EAT ||
+                    kind == NT_GAME_DRAW_ROGUE_EXPLOSION || kind == NT_GAME_DRAW_TANGLE ||
+                    kind == NT_GAME_DRAW_ALLY_DAMAGE) {
+                    if (f >= count) f = count - 1u;
+                } else {
+                    f = f % count;
+                }
+                if (base + f < ccnt) {
+                    C2D_Sprite ab;
+                    C2D_SpriteFromSheet(&ab, g_char_sheet, base + f);
+                    if (ab.image.subtex) {
+                        C2D_SpriteSetCenter(&ab, 0.5f, 0.5f);
+                        {
+                            float draw_x = sx;
+                            /* CrystalShield/Draw_0.gml:38: shake horizontally when time >= 28 before expiring! */
+                            if (kind == NT_GAME_DRAW_CRYSTAL_SHIELD && state != NT_GAME_STATE_FADE &&
+                                g_game.players[0].active && g_game.players[0].shield_active &&
+                                g_game.players[0].shield_time >= 38.0f) {
+                                const float amp = ((g_game.players[0].shield_time - 36.0f) / 14.0f) * NT_WORLD_SCALE;
+                                const int phase = ((int)(g_enemy_anim_accum * 19.0f) % 3) - 1;
+                                draw_x += (float)phase * amp;
+                            }
+                            C2D_SpriteSetPos(&ab, draw_x, sy);
+                        }
+                        if (kind == NT_GAME_DRAW_ALLY || kind == NT_GAME_DRAW_ALLY_GUN) {
+                            float na = fmodf(angle, 360.0f);
+                            if (na < 0.0f) na += 360.0f;
+                            const bool flip = na > 90.0f && na < 270.0f;
+                            C2D_SpriteSetScale(&ab, NT_WORLD_SCALE,
+                                (kind == NT_GAME_DRAW_ALLY_GUN && flip) ? -NT_WORLD_SCALE : NT_WORLD_SCALE);
+                            if (kind == NT_GAME_DRAW_ALLY && flip)
+                                C2D_SpriteSetScale(&ab, -NT_WORLD_SCALE, NT_WORLD_SCALE);
+                        } else if (kind == NT_GAME_DRAW_ROGUE_EXPLOSION) {
+                            C2D_SpriteSetScale(&ab, NT_WORLD_SCALE * 1.35f, NT_WORLD_SCALE * 1.35f);
+                        } else {
+                            C2D_SpriteSetScale(&ab, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                        }
+                        if (kind == NT_GAME_DRAW_ALLY_BULLET || kind == NT_GAME_DRAW_HORROR_BULLET ||
+                            kind == NT_GAME_DRAW_ROGUE_STRIKE || kind == NT_GAME_DRAW_ALLY_GUN) {
+                            C2D_SpriteSetRotation(&ab, -angle * 0.01745329252f);
+                        }
+                        C2D_DrawSprite(&ab);
+                    }
+                }
+            }
+        }
+        return;
+    case NT_GAME_DRAW_PLAYER_LIGHTNING_BEAM:
+        {
+            /* scrLightningCreate.gml:6-91 + Lightning/Draw_0.gml:4-5: sprLightningSpawn + jagged sprLightning segments + sprLightningHit */
+            const float len = image_index * NT_WORLD_SCALE;
+            const float rad = angle * 0.01745329252f;
+            const float ex = sx + cosf(rad) * len;
+            const float ey = sy - sinf(rad) * len;
+            if (g_weapon_sheet && len > 1.0f) {
+                const size_t wcnt = C2D_SpriteSheetCount(g_weapon_sheet);
+                const NtWeaponAtlasEntry *pe = NULL;
+                size_t pi;
+                for (pi = 0; pi < nt_proj_atlas_count; ++pi) {
+                    if (strcmp(nt_proj_atlas_entries[pi].sprite_symbol, "sprLightning") == 0) {
+                        pe = &nt_proj_atlas_entries[pi];
+                        break;
+                    }
+                }
+                if (nt_weapon_fx_atlas.lightning_spawn_count && nt_weapon_fx_atlas.lightning_spawn_frame < wcnt) {
+                    C2D_Sprite sp;
+                    unsigned f = ((unsigned)(8 - (int)state)) % nt_weapon_fx_atlas.lightning_spawn_count;
+                    if (nt_weapon_fx_atlas.lightning_spawn_frame + f < wcnt) {
+                        C2D_SpriteFromSheet(&sp, g_weapon_sheet, nt_weapon_fx_atlas.lightning_spawn_frame + f);
+                        if (sp.image.subtex) {
+                            C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                            C2D_SpriteSetPos(&sp, sx, sy);
+                            C2D_SpriteSetScale(&sp, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                            C2D_SpriteSetRotation(&sp, -rad);
+                            C2D_DrawSprite(&sp);
+                        }
+                    }
+                }
+                if (pe && pe->count && pe->frame < wcnt) {
+                    const unsigned segs = (unsigned)(len / 12.0f) + 1u;
+                    float cur_x = sx, cur_y = sy;
+                    unsigned s;
+                    for (s = 0; s < segs && s < 24u; ++s) {
+                        const float t1 = (float)(s + 1u) / (float)segs;
+                        const float jitter = (s + 1u < segs) ? (sinf((float)(s * 7u + (unsigned)state * 3u)) * 5.0f) : 0.0f;
+                        const float nx = sx + cosf(rad) * (len * t1) - sinf(rad) * jitter;
+                        const float ny = sy - sinf(rad) * (len * t1) - cosf(rad) * jitter;
+                        const float slen = hypotf(nx - cur_x, ny - cur_y);
+                        const float sang = atan2f(-(ny - cur_y), nx - cur_x);
+                        C2D_Sprite seg;
+                        C2D_SpriteFromSheet(&seg, g_weapon_sheet, pe->frame + ((s + (unsigned)state) % pe->count));
+                        if (seg.image.subtex && seg.image.subtex->width) {
+                            C2D_SpriteSetCenter(&seg, 0.0f, 0.5f);
+                            C2D_SpriteSetPos(&seg, cur_x, cur_y);
+                            C2D_SpriteSetScale(&seg, slen / (float)seg.image.subtex->width,
+                                (0.75f + 0.35f * fabsf(cosf((float)(s + (unsigned)state)))) * NT_WORLD_SCALE);
+                            C2D_SpriteSetRotation(&seg, -sang);
+                            C2D_DrawSprite(&seg);
+                        }
+                        cur_x = nx; cur_y = ny;
+                    }
+                }
+                if (nt_weapon_fx_atlas.lightning_hit_count && nt_weapon_fx_atlas.lightning_hit_frame < wcnt) {
+                    C2D_Sprite sp;
+                    unsigned f = ((unsigned)(8 - (int)state)) % nt_weapon_fx_atlas.lightning_hit_count;
+                    if (nt_weapon_fx_atlas.lightning_hit_frame + f < wcnt) {
+                        C2D_SpriteFromSheet(&sp, g_weapon_sheet, nt_weapon_fx_atlas.lightning_hit_frame + f);
+                        if (sp.image.subtex) {
+                            C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                            C2D_SpriteSetPos(&sp, ex, ey);
+                            C2D_SpriteSetScale(&sp, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                            C2D_DrawSprite(&sp);
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    case NT_GAME_DRAW_PLAYER_LASER_BEAM:
+        {
+            /* Laser/Create_0.gml:14-15 + Draw_0.gml:4-6: sprLaserStart + sprLaser (1.2x or 1.6x w/ Laser Brain) + sprLaserEnd */
+            const float len = image_index * NT_WORLD_SCALE;
+            const float rad = angle * 0.01745329252f;
+            if (g_weapon_sheet && len > 1.0f) {
+                const size_t wcnt = C2D_SpriteSheetCount(g_weapon_sheet);
+                size_t pi;
+                const NtWeaponAtlasEntry *pe = NULL;
+                for (pi = 0; pi < nt_proj_atlas_count; ++pi) {
+                    if (strcmp(nt_proj_atlas_entries[pi].sprite_symbol, "sprLaser") == 0) {
+                        pe = &nt_proj_atlas_entries[pi];
+                        break;
+                    }
+                }
+                if (pe && pe->count && pe->frame < wcnt) {
+                    C2D_Sprite beam;
+                    C2D_SpriteFromSheet(&beam, g_weapon_sheet, pe->frame);
+                    if (beam.image.subtex && beam.image.subtex->width) {
+                        const float lb = nt_game_has_mutation(&g_game, NT_MUT_LASER_BRAIN) ? 1.6f : 1.2f;
+                        const float thick = fmaxf(0.45f, (float)state * 0.22f) * lb * NT_WORLD_SCALE;
+                        C2D_SpriteSetCenter(&beam, 0.0f, 0.5f);
+                        C2D_SpriteSetPos(&beam, sx, sy);
+                        C2D_SpriteSetScale(&beam, len / (float)beam.image.subtex->width, thick);
+                        C2D_SpriteSetRotation(&beam, -rad);
+                        C2D_DrawSprite(&beam);
+                    }
+                }
+                if (nt_weapon_fx_atlas.laser_start_count && nt_weapon_fx_atlas.laser_start_frame < wcnt) {
+                    C2D_Sprite sp;
+                    unsigned f = ((unsigned)(8 - (int)state)) % nt_weapon_fx_atlas.laser_start_count;
+                    if (nt_weapon_fx_atlas.laser_start_frame + f < wcnt) {
+                        C2D_SpriteFromSheet(&sp, g_weapon_sheet, nt_weapon_fx_atlas.laser_start_frame + f);
+                        if (sp.image.subtex) {
+                            C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                            C2D_SpriteSetPos(&sp, sx, sy);
+                            C2D_SpriteSetScale(&sp, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                            C2D_SpriteSetRotation(&sp, -rad);
+                            C2D_DrawSprite(&sp);
+                        }
+                    }
+                }
+                if (nt_weapon_fx_atlas.laser_end_count && nt_weapon_fx_atlas.laser_end_frame < wcnt) {
+                    C2D_Sprite sp;
+                    unsigned f = ((unsigned)(8 - (int)state)) % nt_weapon_fx_atlas.laser_end_count;
+                    if (nt_weapon_fx_atlas.laser_end_frame + f < wcnt) {
+                        C2D_SpriteFromSheet(&sp, g_weapon_sheet, nt_weapon_fx_atlas.laser_end_frame + f);
+                        if (sp.image.subtex) {
+                            C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                            C2D_SpriteSetPos(&sp, sx + cosf(rad) * len, sy - sinf(rad) * len);
+                            C2D_SpriteSetScale(&sp, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                            C2D_SpriteSetRotation(&sp, -rad);
+                            C2D_DrawSprite(&sp);
+                        }
+                    }
+                }
+            }
+        }
+        return;
     case NT_GAME_DRAW_ENEMY_LASER_BEAM:
         {
             /* Laser/Step_0.gml:4-8: sprEnemyLaser stretched along raycast length! */
@@ -1917,24 +3195,14 @@ static void draw_game_entity(void *user, NtGameDrawKind kind, const char *name,
         }
     case NT_GAME_DRAW_RAVEN_FLIGHT:
         {
-            const NtAreaAtlas *atlas = current_atlas();
-            unsigned frame = 0u, count = 0u;
-            if (atlas && g_sheet && name) {
-                if (strcmp(name, "sprRavenLift") == 0) { frame = atlas->raven_lift_frame; count = atlas->raven_lift_count; }
-                else if (strcmp(name, "sprRavenFly") == 0) { frame = atlas->raven_fly_frame; count = atlas->raven_fly_count; }
-                else if (strcmp(name, "sprRavenLand") == 0) { frame = atlas->raven_land_frame; count = atlas->raven_land_count; }
-            }
-            if (atlas && g_sheet && count) {
-                C2D_Sprite sprite;
-                C2D_SpriteFromSheet(&sprite, g_sheet, frame + ((unsigned)floorf(image_index) % count));
-                if (sprite.image.subtex) {
-                    C2D_SpriteSetCenter(&sprite, 0.5f, 0.5f);
-                    C2D_SpriteSetPos(&sprite, sx, sy);
-                    C2D_SpriteSetScale(&sprite,
-                        angle > 90.0f && angle < 270.0f ? -NT_WORLD_SCALE : NT_WORLD_SCALE,
-                        NT_WORLD_SCALE);
-                    C2D_DrawSprite(&sprite);
-                }
+            /* Defer flying Ravens to Layer 4d (after WallTop) so they fly cleanly ABOVE walls. */
+            if (g_deferred_raven_count < 8u && name) {
+                DeferredRavenDraw *dr = &g_deferred_ravens[g_deferred_raven_count++];
+                dr->name = name;
+                dr->sx = sx;
+                dr->sy = sy;
+                dr->angle = angle;
+                dr->image_index = image_index;
             }
             return;
         }
@@ -2121,10 +3389,10 @@ static void render_top(void)
                     if (g_world_tiles.sub_kind[sidx] != NT_SUB_FLOOR_EXPLO) continue;
                     frame = atlas->floor_explo_frame +
                         ((unsigned)(g_world_tiles.sub_meta[sidx] & NT_SUB_META_FRAME_MASK) % atlas->floor_explo_count);
-                    draw_sheet_frame_at(frame,
-                        floorf((float)(sx * 16) - camera_x),
-                        floorf((float)(sy * 16) - camera_y),
-                        16.0f * NT_WORLD_SCALE, 16.0f * NT_WORLD_SCALE, 0);
+                    /* FloorExplo/Create_0.gml:12: sprFloor<area>Explo is 18x18 origin (1,1) -> draw native at -1,-1 */
+                    draw_sheet_frame_native(frame,
+                        floorf((float)(sx * 16 - 1) - camera_x),
+                        floorf((float)(sy * 16 - 1) - camera_y));
                 }
             }
         }
@@ -2154,6 +3422,31 @@ static void render_top(void)
             float cx_p = floorf(g_world_props.carpet_x * NT_WORLD_SCALE - (float)atlas->carpet_origin_x - camera_x);
             float cy_p = floorf(g_world_props.carpet_y * NT_WORLD_SCALE - (float)atlas->carpet_origin_y - camera_y);
             draw_sheet_frame_native(atlas->carpet_frame, cx_p, cy_p);
+        }
+        /* Layer 1e: TrapScorchMark (Trap/Create_0.gml:4, depth=8 floor layer, BEFORE WallBot!) */
+        if (g_sheet) {
+            const NtPropAtlasSprite *scorch = nt_area_prop_sprite_find(current_area_id(), "TrapScorchMark");
+            if (scorch && scorch->idle_count) {
+                C2D_SpriteSheet wsheet = active_world_sheet();
+                size_t ti;
+                for (ti = 0; ti < NT_WORLD_PROP_CAPACITY; ++ti) {
+                    const NtWorldProp *tp = &g_world_props.prop_storage[ti];
+                    if (!g_world_props.prop_used[ti] || !tp->def || tp->dead) continue;
+                    if (strcmp(tp->def->name, "Trap") != 0) continue;
+                    if (wsheet) {
+                        C2D_Sprite sp;
+                        C2D_SpriteFromSheet(&sp, wsheet, scorch->idle_frame);
+                        if (sp.image.subtex) {
+                            C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                            C2D_SpriteSetPos(&sp,
+                                floorf((tp->x + 8.0f) * NT_WORLD_SCALE - camera_x),
+                                floorf((tp->y + 8.0f) * NT_WORLD_SCALE - camera_y));
+                            C2D_SpriteSetScale(&sp, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                            C2D_DrawSprite(&sp);
+                        }
+                    }
+                }
+            }
         }
         /* Layer 2: 16x16 Wall front faces (sprWall<area>Bot, ONLY where bot_visible == 1) */
         for (sy = sy0; sy <= sy1; ++sy) {
@@ -2188,6 +3481,7 @@ static void render_top(void)
                 p = &g_world_props.prop_storage[pi];
                 if (!p->def) continue;
                 if (strcmp(p->def->name, "Trap") == 0) continue; /* Drawn in Layer 4c2 on top of WallTop */
+                if (strcmp(p->def->name, "StreetLight") == 0 && !p->dead) continue; /* SubTopCont/Draw_0.gml:50-51 */
                 px = floorf(p->x * NT_WORLD_SCALE - camera_x);
                 py = floorf(p->y * NT_WORLD_SCALE - camera_y);
                 /* Never cull colossal props (VenuzTV 240x96, BigGeneratorInactive 96x96, VenuzCouch,
@@ -2254,7 +3548,16 @@ static void render_top(void)
         /* Layer 3: Gameplay entities */
         {
             DrawContext context = { camera_x, camera_y };
+            g_deferred_raven_count = 0u;
             nt_game_draw(&g_game, draw_game_entity, &context);
+            if (g_debug_weapons_mode && g_game.debug_show_explo_overlay && g_game.debug_last_explo_ticks > 0u) {
+                const float ex = g_game.debug_last_explo_x * NT_WORLD_SCALE - camera_x;
+                const float ey = g_game.debug_last_explo_y * NT_WORLD_SCALE - camera_y;
+                C2D_DrawCircleSolid(ex, ey, 0.45f, g_game.debug_last_explo_dmg_rad * NT_WORLD_SCALE,
+                    C2D_Color32(255, 60, 60, 65));
+                C2D_DrawCircleSolid(ex, ey, 0.46f, g_game.debug_last_explo_wall_rad * NT_WORLD_SCALE * 0.85f,
+                    C2D_Color32(255, 225, 60, 50));
+            }
         }
         /* Layer 4 (SubTopCont/Draw_0.gml:15-40): WallOut -> TopSmall (+exterior fill) -> WallTop -> TopDecal -> Bones */
         if (atlas->wall_out_count) {
@@ -2275,21 +3578,16 @@ static void render_top(void)
             }
         }
         if (atlas->wall_trans_count) {
-            /* Adapted from macros_general.gml:64-73 per user request: fill visible exterior
-               (NT_SUB_TOP_SMALL and NT_SUB_EMPTY) with sprWall*Trans so no empty void appears on 400x240. */
+            /* Exact GML SubTopCont/Draw_0.gml:22-24: draw sprWall*Trans ONLY on NT_SUB_TOP_SMALL.
+               Beyond TopSmall, only scrAreaGetBackroundColor is shown (fixes Labs sprWall6Trans
+               wire frames 3/7 from tiling across the empty exterior!). */
             for (sy = sy0; sy <= sy1; ++sy) {
                 for (sx = sx0; sx <= sx1; ++sx) {
                     size_t sidx = (size_t)sy * (size_t)g_world_tiles.sub_width + (size_t)sx;
-                    uint8_t kind = g_world_tiles.sub_kind[sidx];
                     unsigned frame;
-                    if (kind != NT_SUB_TOP_SMALL && kind != NT_SUB_EMPTY) continue;
-                    if (kind == NT_SUB_TOP_SMALL) {
-                        frame = atlas->wall_trans_frame +
-                            ((unsigned)(g_world_tiles.sub_meta[sidx] & NT_SUB_META_FRAME_MASK) % atlas->wall_trans_count);
-                    } else {
-                        uint32_t h = ((uint32_t)sx * 73856093u) ^ ((uint32_t)sy * 19349663u);
-                        frame = atlas->wall_trans_frame + (h % atlas->wall_trans_count);
-                    }
+                    if (g_world_tiles.sub_kind[sidx] != NT_SUB_TOP_SMALL) continue;
+                    frame = atlas->wall_trans_frame +
+                        ((unsigned)(g_world_tiles.sub_meta[sidx] & NT_SUB_META_FRAME_MASK) % atlas->wall_trans_count);
                     draw_sheet_frame_at(frame,
                         floorf((float)(sx * 16) - camera_x),
                         floorf((float)(sy * 16 - 8) - camera_y),
@@ -2305,7 +3603,7 @@ static void render_top(void)
                     unsigned frame;
                     if (g_world_tiles.sub_kind[sidx] != NT_SUB_WALL) continue;
                     meta = g_world_tiles.sub_meta[sidx];
-                    frame = atlas->wall_top_frame + ((unsigned)(meta & NT_SUB_META_FRAME_MASK) % atlas->wall_top_count);
+                    frame = atlas->wall_top_frame + nt_world_sub_top_frame(meta, atlas->wall_top_count);
                     draw_sheet_frame_at(frame,
                         floorf((float)(sx * 16) - camera_x),
                         floorf((float)(sy * 16 - 8) - camera_y),
@@ -2340,6 +3638,30 @@ static void render_top(void)
                     }
                 }
             }
+        }
+        /* Layer 4d: Flying Ravens drawn ABOVE WallTop so they never clip behind walls! */
+        if (g_deferred_raven_count > 0u && atlas && g_sheet) {
+            size_t ri;
+            for (ri = 0; ri < g_deferred_raven_count; ++ri) {
+                const DeferredRavenDraw *dr = &g_deferred_ravens[ri];
+                unsigned frame = 0u, count = 0u;
+                if (strcmp(dr->name, "sprRavenLift") == 0) { frame = atlas->raven_lift_frame; count = atlas->raven_lift_count; }
+                else if (strcmp(dr->name, "sprRavenFly") == 0) { frame = atlas->raven_fly_frame; count = atlas->raven_fly_count; }
+                else if (strcmp(dr->name, "sprRavenLand") == 0) { frame = atlas->raven_land_frame; count = atlas->raven_land_count; }
+                if (count) {
+                    C2D_Sprite sprite;
+                    C2D_SpriteFromSheet(&sprite, g_sheet, frame + ((unsigned)floorf(dr->image_index) % count));
+                    if (sprite.image.subtex) {
+                        C2D_SpriteSetCenter(&sprite, 0.5f, 0.5f);
+                        C2D_SpriteSetPos(&sprite, dr->sx, dr->sy);
+                        C2D_SpriteSetScale(&sprite,
+                            dr->angle > 90.0f && dr->angle < 270.0f ? -NT_WORLD_SCALE : NT_WORLD_SCALE,
+                            NT_WORLD_SCALE);
+                        C2D_DrawSprite(&sprite);
+                    }
+                }
+            }
+            g_deferred_raven_count = 0u;
         }
         /* Layer 4d: TopPot / TopDecal* (SubTopCont/Draw_0.gml:30-32) */
         if (atlas->top_decal_count) {
@@ -2376,6 +3698,45 @@ static void render_top(void)
                 }
             }
         }
+        /* Layer 4f: StreetLight drawn above WallTop (SubTopCont/Draw_0.gml:50-51) */
+        if (current_area_id() == 5) {
+            C2D_SpriteSheet wsheet = active_world_sheet();
+            const NtPropAtlasSprite *sl_spr = nt_area_prop_sprite_find(5, "StreetLight");
+            if (wsheet && sl_spr && sl_spr->idle_count) {
+                size_t si;
+                for (si = 0; si < NT_WORLD_PROP_CAPACITY; ++si) {
+                    const NtWorldProp *p = &g_world_props.prop_storage[si];
+                    float px, py;
+                    unsigned base, count, frame;
+                    int ox, oy;
+                    if (!g_world_props.prop_used[si] || !p->def || p->dead) continue;
+                    if (strcmp(p->def->name, "StreetLight") != 0) continue;
+                    px = floorf(p->x * NT_WORLD_SCALE - camera_x);
+                    py = floorf(p->y * NT_WORLD_SCALE - camera_y);
+                    if (px < -48.0f || py < -48.0f || px > 448.0f || py > 288.0f) continue;
+                    if (p->hurt_timer > 0u && sl_spr->hurt_count) {
+                        base = sl_spr->hurt_frame; count = sl_spr->hurt_count;
+                        ox = sl_spr->hurt_origin_x; oy = sl_spr->hurt_origin_y;
+                    } else {
+                        base = sl_spr->idle_frame; count = sl_spr->idle_count;
+                        ox = sl_spr->idle_origin_x; oy = sl_spr->idle_origin_y;
+                    }
+                    frame = count ? ((unsigned)p->anim_index % count) : 0u;
+                    if (base + frame < C2D_SpriteSheetCount(wsheet)) {
+                        C2D_Sprite sp;
+                        C2D_SpriteFromSheet(&sp, wsheet, base + frame);
+                        if (sp.image.subtex && sp.image.subtex->width && sp.image.subtex->height) {
+                            C2D_SpriteSetCenter(&sp,
+                                (float)ox / (float)sp.image.subtex->width,
+                                (float)oy / (float)sp.image.subtex->height);
+                            C2D_SpriteSetPos(&sp, px, py);
+                            C2D_SpriteSetScale(&sp, (float)p->xscale * NT_WORLD_SCALE, NT_WORLD_SCALE);
+                            C2D_DrawSprite(&sp);
+                        }
+                    }
+                }
+            }
+        }
     } else {
         for (y = 0; y < map_height; ++y) for (x = 0; x < map_width; ++x) {
             uint8_t tile = g_game.tiles[(size_t)y * (size_t)map_width + (size_t)x];
@@ -2393,7 +3754,41 @@ static void render_top(void)
         }
         {
             DrawContext context = { camera_x, camera_y };
+            /* Layer 3b: TrapScorchMark (Trap/Create_0.gml:4) drawn on floor under every Trap! */
+            if (g_sheet) {
+                const NtPropAtlasSprite *scorch = nt_area_prop_sprite_find(current_area_id(), "TrapScorchMark");
+                if (scorch && scorch->idle_count) {
+                    C2D_SpriteSheet wsheet = active_world_sheet();
+                    size_t ti;
+                    for (ti = 0; ti < NT_WORLD_PROP_CAPACITY; ++ti) {
+                        const NtWorldProp *tp = &g_world_props.prop_storage[ti];
+                        if (!g_world_props.prop_used[ti] || !tp->def || tp->dead) continue;
+                        if (strcmp(tp->def->name, "Trap") != 0) continue;
+                        if (wsheet) {
+                            C2D_Sprite sp;
+                            C2D_SpriteFromSheet(&sp, wsheet, scorch->idle_frame);
+                            if (sp.image.subtex) {
+                                C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                                C2D_SpriteSetPos(&sp,
+                                    floorf((tp->x + 8.0f) * NT_WORLD_SCALE - camera_x),
+                                    floorf((tp->y + 8.0f) * NT_WORLD_SCALE - camera_y));
+                                C2D_SpriteSetScale(&sp, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                                C2D_DrawSprite(&sp);
+                            }
+                        }
+                    }
+                }
+            }
+            g_deferred_raven_count = 0u;
             nt_game_draw(&g_game, draw_game_entity, &context);
+            if (g_debug_weapons_mode && g_game.debug_show_explo_overlay && g_game.debug_last_explo_ticks > 0u) {
+                const float ex = g_game.debug_last_explo_x * NT_WORLD_SCALE - camera_x;
+                const float ey = g_game.debug_last_explo_y * NT_WORLD_SCALE - camera_y;
+                C2D_DrawCircleSolid(ex, ey, 0.45f, g_game.debug_last_explo_dmg_rad * NT_WORLD_SCALE,
+                    C2D_Color32(255, 60, 60, 65));
+                C2D_DrawCircleSolid(ex, ey, 0.46f, g_game.debug_last_explo_wall_rad * NT_WORLD_SCALE * 0.85f,
+                    C2D_Color32(255, 225, 60, 50));
+            }
         }
         if (g_wall_top_ready) {
             for (y = 0; y < map_height; ++y) for (x = 0; x < map_width; ++x) {
@@ -2405,13 +3800,28 @@ static void render_top(void)
                 draw_tile_sprite(&g_wall_top_sprite, true, sx, floorf(sy - 8.0f * NT_WORLD_SCALE), 0);
             }
         }
-    }
-    {
-        C2D_Text label;
-        C2D_TextBufClear(g_text_buffer);
-        C2D_TextParse(&label, g_text_buffer, "runtime C99");
-        C2D_DrawText(&label, C2D_WithColor, 6, 5, 0.5f, 0.55f, 0.55f,
-            C2D_Color32(255, 255, 255, 255));
+        /* Draw Rogue Portal Strike aiming arrow ABOVE all terrain, walls, and tops! */
+        if (g_char_sheet && nt_ability_atlas.rogue_strike_count) {
+            size_t si;
+            const size_t ccnt = C2D_SpriteSheetCount(g_char_sheet);
+            for (si = 0; si < NT_GAME_STRIKE_CAPACITY; ++si) {
+                const NtGameStrike *st = &g_game.strikes[si];
+                unsigned f;
+                if (!st->active || !st->aiming) continue;
+                f = (unsigned)floorf(st->anim_index) % nt_ability_atlas.rogue_strike_count;
+                if (nt_ability_atlas.rogue_strike_frame + f < ccnt) {
+                    C2D_Sprite ab;
+                    C2D_SpriteFromSheet(&ab, g_char_sheet, nt_ability_atlas.rogue_strike_frame + f);
+                    if (ab.image.subtex) {
+                        C2D_SpriteSetCenter(&ab, 0.5f, 0.5f);
+                        C2D_SpriteSetPos(&ab, st->x * NT_WORLD_SCALE - camera_x, st->y * NT_WORLD_SCALE - camera_y);
+                        C2D_SpriteSetScale(&ab, NT_WORLD_SCALE, NT_WORLD_SCALE);
+                        C2D_SpriteSetRotation(&ab, -st->dir_deg * 0.01745329252f);
+                        C2D_DrawSprite(&ab);
+                    }
+                }
+            }
+        }
     }
     /* Top-screen GML crosshair (objects/TopCont/Draw_0.gml:48-67):
        ONLY active when C-Stick (New 3DS) or Circle Pad Pro (Old 3DS) is moved;
@@ -2455,15 +3865,86 @@ static void render_top(void)
         g_crosshair_alpha = 0.0f;
         g_crosshair_initialized = false;
     }
+    /* Hito 9 Etapa B: optional Auto-Aim target indicator in Debug Run when Auto-Aim > 0% */
+    if (g_debug_run_mode && g_game.players[0].active &&
+        g_game.players[0].autoaim_percent > 0u && g_game.players[0].autoaim_has_target) {
+        const float tx = floorf(g_game.players[0].autoaim_target_x * NT_WORLD_SCALE - camera_x);
+        const float ty = floorf(g_game.players[0].autoaim_target_y * NT_WORLD_SCALE - camera_y);
+        C2D_DrawRectSolid(tx - 5.0f, ty - 5.0f, 0.88f, 10.0f, 2.0f, C2D_Color32(255, 240, 80, 220));
+        C2D_DrawRectSolid(tx - 5.0f, ty + 3.0f, 0.88f, 10.0f, 2.0f, C2D_Color32(255, 240, 80, 220));
+        C2D_DrawRectSolid(tx - 5.0f, ty - 5.0f, 0.88f, 2.0f, 10.0f, C2D_Color32(255, 240, 80, 220));
+        C2D_DrawRectSolid(tx + 3.0f, ty - 5.0f, 0.88f, 2.0f, 10.0f, C2D_Color32(255, 240, 80, 220));
+    }
+    /* Boss HP bar ONLY in Debug Map Boss Room (NEVER in Normal Run or Debug Run, per user request). */
+    if (g_debug_map_mode && g_debug_bosses_mode) {
+        const NtGameBoss *ab = nt_game_active_boss(&g_game);
+        const NtBossData *bd = ab ? nt_boss_by_id(ab->boss_id) : NULL;
+        if (ab && bd && ab->max_hp > 0 && !g_paused && g_start_mode_confirmed &&
+            !g_gallery_mode && !g_char_select_mode) {
+            const float bx = 90.0f, by = 8.0f, bw = 220.0f, bh = 10.0f;
+            const float pct = (float)ab->hp / (float)ab->max_hp;
+            const float fw = pct > 0.0f ? (pct < 1.0f ? bw * pct : bw) : 0.0f;
+            const char *bname = (g_language == NT_LANGUAGE_EN) ? bd->name_en : bd->name_es;
+            C2D_DrawRectSolid(bx - 2.0f, by - 2.0f, 0.85f, bw + 4.0f, bh + 4.0f, C2D_Color32(14, 10, 14, 230));
+            C2D_DrawRectSolid(bx, by, 0.86f, bw, bh, C2D_Color32(55, 18, 22, 240));
+            if (fw > 0.0f)
+                C2D_DrawRectSolid(bx, by, 0.87f, fw, bh,
+                    ab->hurt_ticks > 0u ? C2D_Color32(255, 255, 255, 255) : C2D_Color32(225, 42, 42, 255));
+            if (g_font_sheet) {
+                const float nw = nt_font_measure_width(1.0f, bname);
+                draw_nt_font_text(200.0f - nw * 0.5f, by + bh + 3.0f, 1.0f, bname,
+                    C2D_Color32(255, 236, 175, 255));
+            }
+        }
+    }
     if (g_paused && g_start_mode_confirmed && !g_gallery_mode && !g_char_select_mode) {
-        C2D_Text pause_txt;
-        float pw = 0.0f, ph = 0.0f;
-        C2D_DrawRectSolid(80.0f, 70.0f, 0.9f, 240.0f, 100.0f, C2D_Color32(10, 14, 22, 215));
-        C2D_TextBufClear(g_text_buffer);
-        C2D_TextParse(&pause_txt, g_text_buffer, nt_language_get(g_language, NT_TEXT_PAUSED));
-        C2D_TextGetDimensions(&pause_txt, 0.55f, 0.55f, &pw, &ph);
-        C2D_DrawText(&pause_txt, C2D_WithColor, 200.0f - pw * 0.5f, 120.0f - ph * 0.5f, 0.95f,
-            0.55f, 0.55f, C2D_Color32(255, 240, 170, 255));
+        /* Pause overlay on TOP screen showing controls for active mode (Normal vs Debug) + Auto-Aim 0..100% in fntM1! */
+        const char *ctrl = nt_language_get(g_language,
+            g_debug_run_mode ? NT_TEXT_CONTROLS_DEBUG : NT_TEXT_CONTROLS_NORMAL);
+        const char *p = ctrl;
+        float py = 18.0f;
+        char aa_line[48];
+        C2D_DrawRectSolid(28.0f, 8.0f, 0.90f, 344.0f, 224.0f, C2D_Color32(10, 14, 22, 236));
+        while (*p && py < 176.0f) {
+            char line[64];
+            size_t len = 0u;
+            while (*p && *p != '\n' && len + 1u < sizeof(line)) line[len++] = *p++;
+            line[len] = '\0';
+            if (*p == '\n') ++p;
+            if (g_font_sheet) {
+                const float lw = nt_font_measure_width(1.05f, line);
+                const float lsc = lw > 324.0f ? (1.05f * 324.0f / lw) : 1.05f;
+                draw_nt_font_text(40.0f, py, lsc, line,
+                    py < 24.0f ? C2D_Color32(255, 240, 130, 255) : C2D_Color32(230, 240, 250, 255));
+            } else {
+                C2D_Text pause_txt;
+                C2D_TextBufClear(g_text_buffer);
+                C2D_TextParse(&pause_txt, g_text_buffer, line);
+                C2D_DrawText(&pause_txt, C2D_WithColor, 40.0f, py, 0.95f, 0.38f, 0.38f,
+                    C2D_Color32(230, 240, 250, 255));
+            }
+            py += 14.0f;
+        }
+        /* Hito 9: Auto-Aim 0..100% selector in Pause (D-Pad Left/Right, 10% steps) */
+        if (nt_game_format_autoaim_label(&g_game, g_language == NT_LANGUAGE_EN, aa_line, sizeof(aa_line)) > 0u) {
+            if (g_font_sheet) {
+                draw_nt_font_text(40.0f, 180.0f, 1.15f, aa_line,
+                    g_autoaim_percent > 0u ? C2D_Color32(110, 245, 255, 255) : C2D_Color32(180, 195, 210, 255));
+            } else {
+                C2D_Text aa_txt;
+                C2D_TextBufClear(g_text_buffer);
+                C2D_TextParse(&aa_txt, g_text_buffer, aa_line);
+                C2D_DrawText(&aa_txt, C2D_WithColor, 40.0f, 180.0f, 0.95f, 0.44f, 0.44f,
+                    C2D_Color32(110, 245, 255, 255));
+            }
+        }
+        if (g_debug_run_mode && g_font_sheet) {
+            char rad_l1[64], rad_l2[64];
+            (void)nt_game_format_rad_debug_hud(&g_game, g_language == NT_LANGUAGE_EN,
+                rad_l1, sizeof(rad_l1), rad_l2, sizeof(rad_l2));
+            draw_nt_font_text(40.0f, 198.0f, 0.95f, rad_l1, C2D_Color32(140, 255, 160, 255));
+            draw_nt_font_text(40.0f, 212.0f, 0.95f, rad_l2, C2D_Color32(180, 255, 210, 255));
+        }
     }
 }
 
@@ -2477,13 +3958,130 @@ static void render_loading(void)
     C2D_TargetClear(g_top, C2D_Color32(13, 20, 30, 255));
     C2D_SceneBegin(g_top);
     C2D_TextBufClear(g_text_buffer);
-    C2D_TextParse(&text, g_text_buffer, "runtime C99");
-    C2D_DrawText(&text, C2D_WithColor, 12, 12, 0.5f, 0.8f, 0.8f,
-        C2D_Color32(255, 255, 255, 255));
-    C2D_TextBufClear(g_text_buffer);
     C2D_TextParse(&text, g_text_buffer, message);
     C2D_DrawText(&text, C2D_WithColor, 12, 110, 0.5f, 0.7f, 0.7f,
         C2D_Color32(240, 230, 180, 255));
+}
+
+static void render_mutation_select_top(void)
+{
+    /* Top screen: clean sprLevelUpText / sprLevelUltraText banner; icons + explanation are on bottom screen! */
+    const bool is_ultra = g_game.ultra_screen_active != 0u;
+    const unsigned hdr_frame = is_ultra ? nt_mutation_atlas.level_ultra_text_frame : nt_mutation_atlas.level_up_text_frame;
+    const unsigned hdr_count = is_ultra ? nt_mutation_atlas.level_ultra_text_count : nt_mutation_atlas.level_up_text_count;
+    C2D_TargetClear(g_top, is_ultra ? C2D_Color32(14, 24, 14, 255) : C2D_Color32(10, 18, 22, 255));
+    C2D_SceneBegin(g_top);
+    if (g_mutation_sheet && hdr_count && hdr_frame < C2D_SpriteSheetCount(g_mutation_sheet)) {
+        C2D_Sprite sp;
+        C2D_SpriteFromSheet(&sp, g_mutation_sheet, hdr_frame);
+        if (sp.image.subtex) {
+            C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+            C2D_SpriteSetPos(&sp, 200.0f, 112.0f);
+            C2D_SpriteSetScale(&sp, 2.2f, 2.2f);
+            C2D_DrawSprite(&sp);
+        }
+    }
+}
+
+static void render_mutation_select_bottom(void)
+{
+    /* Bottom screen: mutation/ultra icons row on upper half + centered name & explanation below in fntM1
+       with smooth slide-in transition when navigating! */
+    static unsigned s_last_sel = 999u;
+    static float s_slide_y = 0.0f;
+    unsigned i;
+    const unsigned n = g_game.mutation_offer_count;
+    const unsigned sel = n ? (g_mutation_cursor % n) : 0u;
+    const bool is_ultra = g_game.ultra_screen_active != 0u;
+    const char *sel_name = NULL, *sel_desc = NULL;
+    if (sel != s_last_sel) {
+        s_last_sel = sel;
+        s_slide_y = 12.0f;
+    } else if (s_slide_y > 0.2f) {
+        s_slide_y *= 0.72f;
+    } else {
+        s_slide_y = 0.0f;
+    }
+    if (n) {
+        if (is_ultra) {
+            const NtUltraData *ud = nt_ultra_find(g_game.player_race_id, g_game.mutation_offers[sel]);
+            if (ud) {
+                sel_name = g_language == NT_LANGUAGE_ES ? ud->name_es : ud->name_en;
+                sel_desc = g_language == NT_LANGUAGE_ES ? ud->desc_es : ud->desc_en;
+            }
+        } else {
+            const NtMutationData *md = nt_mutation_by_id(g_game.mutation_offers[sel]);
+            if (md) {
+                sel_name = g_language == NT_LANGUAGE_ES ? md->name_es : md->name_en;
+                sel_desc = g_language == NT_LANGUAGE_ES ? md->desc_es : md->desc_en;
+            }
+        }
+    }
+    C2D_TargetClear(g_bottom, is_ultra ? C2D_Color32(14, 24, 16, 255) : C2D_Color32(14, 22, 28, 255));
+    C2D_SceneBegin(g_bottom);
+    /* Mutation / Ultra icons row on bottom screen (touchable or D-Pad / Stick / L / R) */
+    for (i = 0u; i < n; ++i) {
+        const uint8_t offer_val = g_game.mutation_offers[i];
+        const float step = (n >= 5u) ? 58.0f : (is_ultra ? 84.0f : 68.0f);
+        const float cx = 160.0f + ((float)i - (float)(n - 1u) * 0.5f) * step;
+        const float cy = (i == sel) ? 54.0f : 62.0f;
+        unsigned frame_idx = 0u;
+        bool has_icon = false;
+        if (is_ultra) {
+            const NtUltraData *ud = nt_ultra_find(g_game.player_race_id, offer_val);
+            if (ud && g_mutation_sheet && ud->eg_icon_frame < nt_mutation_atlas.eg_skill_icon_count) {
+                frame_idx = nt_mutation_atlas.eg_skill_icon_frame + ud->eg_icon_frame;
+                has_icon = frame_idx < C2D_SpriteSheetCount(g_mutation_sheet);
+            }
+        } else if (g_mutation_sheet && offer_val < nt_mutation_atlas.skill_icon_count) {
+            frame_idx = nt_mutation_atlas.skill_icon_frame + offer_val;
+            has_icon = frame_idx < C2D_SpriteSheetCount(g_mutation_sheet);
+        }
+        if (has_icon) {
+            C2D_Sprite sp;
+            C2D_ImageTint tint;
+            C2D_SpriteFromSheet(&sp, g_mutation_sheet, frame_idx);
+            if (sp.image.subtex) {
+                C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                C2D_SpriteSetPos(&sp, cx, cy);
+                C2D_SpriteSetScale(&sp, i == sel ? 1.85f : 1.4f, i == sel ? 1.85f : 1.4f);
+                if (i == sel) {
+                    C2D_DrawSprite(&sp);
+                } else {
+                    C2D_PlainImageTint(&tint, C2D_Color32(130, 140, 150, 255), 0.45f);
+                    C2D_DrawSpriteTinted(&sp, &tint);
+                }
+            }
+        }
+    }
+    if (sel_name && sel_desc) {
+        const u32 title_col = is_ultra ? C2D_Color32(140, 255, 110, 255) : C2D_Color32(255, 245, 130, 255);
+        const float ty = 122.0f + s_slide_y;
+        const float dy = 154.0f + s_slide_y;
+        if (g_font_sheet) {
+            float nw = nt_font_measure_width(1.5f, sel_name);
+            float nsc = nw > 300.0f ? (1.5f * 300.0f / nw) : 1.5f;
+            float dw, dsc = 1.1f;
+            char clean_desc[96];
+            size_t si = 0u, di = 0u;
+            while (sel_desc[si] && di + 1u < sizeof(clean_desc)) {
+                if (sel_desc[si] == '@' && sel_desc[si + 1u]) { si += 2u; continue; }
+                clean_desc[di++] = sel_desc[si++];
+            }
+            clean_desc[di] = '\0';
+            nw = nt_font_measure_width(nsc, sel_name);
+            draw_nt_font_text(160.0f - nw * 0.5f, ty, nsc, sel_name, title_col);
+            dw = nt_font_measure_width(dsc, clean_desc);
+            if (dw > 300.0f) { dsc *= 300.0f / dw; dw = nt_font_measure_width(dsc, clean_desc); }
+            draw_colored_gml_text(160.0f - dw * 0.5f, dy, 0.2f, dsc * 0.35f, sel_desc,
+                C2D_Color32(235, 242, 250, 255));
+        }
+    }
+    if (g_font_sheet) {
+        const char *hint = g_language == NT_LANGUAGE_ES ? "< / > ELEGIR   A: CONFIRMAR" : "< / > SELECT   A: CONFIRM";
+        const float hw = nt_font_measure_width(1.0f, hint);
+        draw_nt_font_text(160.0f - hw * 0.5f, 214.0f, 1.0f, hint, C2D_Color32(150, 175, 195, 255));
+    }
 }
 
 static void render_hud(unsigned fps)
@@ -2493,6 +4091,10 @@ static void render_hud(unsigned fps)
     const NtAreaParams *params = current_area_params();
     const NtWeaponData *weapon = nt_game_current_weapon(&g_game);
     const NtEntity *player = nt_game_player(&g_game);
+    if (g_game.mutation_screen_active) {
+        render_mutation_select_bottom();
+        return;
+    }
     if (!g_language_confirmed) {
         const char *title = nt_language_get(g_language, NT_TEXT_PICK_LANGUAGE);
         const char *spanish = nt_language_get(g_language, NT_TEXT_SPANISH);
@@ -2559,8 +4161,8 @@ static void render_hud(unsigned fps)
         return;
     }
     if (g_gallery_mode) {
-        static const char *const sec_es[3] = { "Enemigos", "Personajes", "Props" };
-        static const char *const sec_en[3] = { "Enemies", "Characters", "Props" };
+        static const char *const sec_es[4] = { "Enemigos", "Personajes", "Props", "Armas" };
+        static const char *const sec_en[4] = { "Enemies", "Characters", "Props", "Weapons" };
         char line[64];
         unsigned s;
         C2D_TargetClear(g_bottom, C2D_Color32(18, 27, 38, 255));
@@ -2578,7 +4180,7 @@ static void render_hud(unsigned fps)
                 (g_gallery_section == s) ? ">" : " ", lbl, total);
             C2D_TextBufClear(g_text_buffer);
             C2D_TextParse(&text, g_text_buffer, line);
-            C2D_DrawText(&text, C2D_WithColor, 18.0f, 54.0f + (float)s * 30.0f, 0.1f, 0.56f, 0.56f,
+            C2D_DrawText(&text, C2D_WithColor, 18.0f, 48.0f + (float)s * 26.0f, 0.1f, 0.54f, 0.54f,
                 (g_gallery_section == s) ? C2D_Color32(255, 245, 170, 255) : C2D_Color32(200, 220, 235, 255));
         }
         C2D_TextBufClear(g_text_buffer);
@@ -2631,13 +4233,27 @@ static void render_hud(unsigned fps)
         return;
     }
     if (g_debug_map_mode) {
-        const char *name = g_debug_props_mode ?
-            (params ? params->name : "PROPS") :
-            (g_game.debug_enemy_name ? g_game.debug_enemy_name : "TODO(source)");
+        const NtBossData *dbg_bd = g_debug_bosses_mode ? nt_boss_by_id(g_debug_boss_cursor) : NULL;
+        const NtSecretEventDef *dbg_ev = g_debug_events_mode ? nt_secret_event_by_kind(g_debug_event_cursor) : NULL;
+        const char *name = g_debug_events_mode ?
+            (dbg_ev ? (g_language == NT_LANGUAGE_EN ? dbg_ev->name_en : dbg_ev->name_es) : "EVENT") :
+            g_debug_bosses_mode ?
+            (dbg_bd ? (g_language == NT_LANGUAGE_EN ? dbg_bd->name_en : dbg_bd->name_es) : "BOSS") :
+            g_debug_weapons_mode ?
+            weapon_room_label(g_debug_weapon_class, g_language == NT_LANGUAGE_EN) :
+            (g_debug_props_mode ?
+                (params ? params->name : "PROPS") :
+                (g_game.debug_enemy_name ? g_game.debug_enemy_name : "TODO(source)"));
         C2D_TargetClear(g_bottom, C2D_Color32(18, 27, 38, 255));
         C2D_SceneBegin(g_bottom);
         C2D_TextBufClear(g_text_buffer);
         C2D_TextParse(&text, g_text_buffer,
+            g_debug_events_mode ?
+                (g_language == NT_LANGUAGE_ES ? "MAPA DEBUG — SALA DE EVENTOS" : "DEBUG MAP — EVENT ROOM") :
+            g_debug_bosses_mode ?
+                (g_language == NT_LANGUAGE_ES ? "MAPA DEBUG — SALA DE JEFES" : "DEBUG MAP — BOSS ROOM") :
+            g_debug_weapons_mode ?
+                (g_language == NT_LANGUAGE_ES ? "MAPA DEBUG — SALA DE ARMAS" : "DEBUG MAP — WEAPON ROOM") :
             g_debug_props_mode ?
                 (g_language == NT_LANGUAGE_ES ? "MAPA DEBUG — PROPS DESTRUCTIBLES" : "DEBUG MAP — DESTRUCTIBLE PROPS") :
                 nt_language_get(g_language, NT_TEXT_DEBUG_TITLE));
@@ -2647,7 +4263,34 @@ static void render_hud(unsigned fps)
         C2D_TextParse(&text, g_text_buffer, name);
         C2D_DrawText(&text, C2D_WithColor, 6, 42, 0.1f, 0.55f, 0.55f,
             C2D_Color32(235, 242, 250, 255));
-        if (!g_debug_props_mode) {
+        if (g_debug_events_mode) {
+            char ind[96];
+            if (nt_game_format_event_debug_indicator(&g_game, g_language == NT_LANGUAGE_EN,
+                    ind, sizeof(ind)) > 0u) {
+                C2D_TextBufClear(g_text_buffer);
+                C2D_TextParse(&text, g_text_buffer, ind);
+                C2D_DrawText(&text, C2D_WithColor, 6, 66, 0.1f, 0.36f, 0.36f,
+                    C2D_Color32(150, 255, 190, 255));
+            }
+        } else if (g_debug_bosses_mode) {
+            char ind[80];
+            if (nt_game_format_boss_debug_indicator(&g_game, g_language == NT_LANGUAGE_EN,
+                    ind, sizeof(ind)) > 0u) {
+                C2D_TextBufClear(g_text_buffer);
+                C2D_TextParse(&text, g_text_buffer, ind);
+                C2D_DrawText(&text, C2D_WithColor, 6, 66, 0.1f, 0.38f, 0.38f,
+                    C2D_Color32(255, 165, 140, 255));
+            }
+        } else if (g_debug_weapons_mode) {
+            char ind[80];
+            if (nt_game_format_weapon_debug_indicator(&g_game, g_language == NT_LANGUAGE_EN,
+                    ind, sizeof(ind)) > 0u) {
+                C2D_TextBufClear(g_text_buffer);
+                C2D_TextParse(&text, g_text_buffer, ind);
+                C2D_DrawText(&text, C2D_WithColor, 6, 66, 0.1f, 0.38f, 0.38f,
+                    C2D_Color32(140, 240, 255, 255));
+            }
+        } else if (!g_debug_props_mode) {
             char ind[64];
             if (nt_game_format_debug_indicator(&g_game, g_language == NT_LANGUAGE_EN,
                     ind, sizeof(ind)) > 0u) {
@@ -2659,10 +4302,16 @@ static void render_hud(unsigned fps)
         }
         C2D_TextBufClear(g_text_buffer);
         C2D_TextParse(&text, g_text_buffer,
+            g_debug_events_mode ?
+                (g_language == NT_LANGUAGE_ES ? "L/R evento (1-8) | X dispara/reinicia" : "L/R event (1-8) | X trigger/reset") :
+            g_debug_bosses_mode ?
+                (g_language == NT_LANGUAGE_ES ? "L/R cambia jefe (1-10) | X reinicia" : "L/R switch boss (1-10) | X reset") :
+            g_debug_weapons_mode ?
+                (g_language == NT_LANGUAGE_ES ? "L/R sala (1-5 Desert) | Tocar arma abajo" : "L/R room (1-5 Desert) | Tap weapon below") :
             g_debug_props_mode ?
                 (g_language == NT_LANGUAGE_ES ? "L/R cambia zona" : "L/R change area") :
                 nt_language_get(g_language, NT_TEXT_DEBUG_CELL_HINT));
-        C2D_DrawText(&text, C2D_WithColor, 6, 88, 0.1f, 0.44f, 0.44f,
+        C2D_DrawText(&text, C2D_WithColor, 6, 88, 0.1f, 0.42f, 0.42f,
             C2D_Color32(190, 220, 230, 255));
         C2D_TextBufClear(g_text_buffer);
         C2D_TextParse(&text, g_text_buffer,
@@ -2671,80 +4320,33 @@ static void render_hud(unsigned fps)
             C2D_Color32(190, 220, 230, 255));
         C2D_TextBufClear(g_text_buffer);
         C2D_TextParse(&text, g_text_buffer,
-            g_language == NT_LANGUAGE_ES ? "SELECT: Enemigos / Props  |  Y: Arma" : "SELECT: Enemies / Props  |  Y: Weapon");
-        C2D_DrawText(&text, C2D_WithColor, 6, 144, 0.1f, 0.42f, 0.42f,
+            g_language == NT_LANGUAGE_ES ? "SEL: Enem/Prop/Arm/Jef/Ev | Y: Arma" : "SEL: Enem/Prop/Wep/Bos/Ev | Y: Wep");
+        C2D_DrawText(&text, C2D_WithColor, 6, 144, 0.1f, 0.40f, 0.40f,
             C2D_Color32(170, 230, 185, 255));
         C2D_TextBufClear(g_text_buffer);
         C2D_TextParse(&text, g_text_buffer,
             nt_language_get(g_language, NT_TEXT_DEBUG_FIRE_HINT));
         C2D_DrawText(&text, C2D_WithColor, 6, 196, 0.1f, 0.36f, 0.36f,
             C2D_Color32(190, 220, 230, 255));
+        draw_touch_weapon_card();
         return;
     }
-    {
-        NtHudData hud;
-        const NtWeaponData *secondary = nt_game_secondary_weapon(&g_game);
-        memset(&hud, 0, sizeof(hud));
-        hud.state = g_game.game_over ? NT_HUD_DEAD :
-            (g_game.portal_active ? NT_HUD_PORTAL : NT_HUD_PLAYING);
-        hud.area = params ? params->name : "TODO(source)";
-        hud.weapon = weapon ? weapon->name : "TODO(source)";
-        hud.secondary_weapon = secondary ? secondary->name : NULL;
-        hud.ammo = weapon ? nt_language_ammo_label(g_language, weapon->ammo_type) : "";
-        hud.subarea = (unsigned)g_subarea;
-        hud.max_subarea = params ? (unsigned)params->max_subarea : 0u;
-        hud.loops = (unsigned)g_loops;
-        hud.hp = player && player->hp > 0 ? (unsigned)player->hp : 0u;
-        hud.max_hp = g_game.player_max_hp;
-        hud.seed = (unsigned long)g_level_seed;
-        hud.floor_count = (unsigned)g_level.floor_count;
-        hud.floor_goal = (unsigned)g_level.goal;
-        hud.fps = fps; hud.fps_valid = g_fps_valid;
-        hud.mode_60fps = g_mode_60fps;
-        hud.cpu_avg_us = g_cpu_avg_us; hud.cpu_max_us = g_cpu_max_us;
-        hud.gpu_avg_us = g_gpu_avg_us; hud.gpu_max_us = g_gpu_max_us;
-        hud.enemies_live = (unsigned)nt_game_live_enemies(&g_game);
-        hud.enemies_queued = (unsigned)nt_game_queued_enemies(&g_game);
-        hud.enemies_logical = (unsigned)nt_game_logical_enemies(&g_game);
-        hud.projectiles_live = (unsigned)g_game.projectile_pool.live;
-        hud.projectiles_capacity = (unsigned)g_game.projectile_pool.capacity;
-        hud.destroyed_wall = (unsigned long)g_game.projectiles_destroyed_wall;
-        hud.destroyed_outside = (unsigned long)g_game.projectiles_destroyed_outside;
-        hud.destroyed_life = (unsigned long)g_game.projectiles_destroyed_lifetime;
-        hud.destroyed_level = (unsigned long)g_game.projectiles_cleared_on_level;
-        hud.kills = (unsigned)g_game.enemies_killed;
-        hud.deaths = (unsigned)g_game.player_deaths;
-        hud.ammo_count = weapon && weapon->ammo_type < 6u ?
-            (unsigned)g_game.ammo[weapon->ammo_type] : 0u;
-        if (!nt_hud_format(buffer, sizeof(buffer), g_language, &hud))
-            strcpy(buffer, "runtime C99\nHUD error");
-    }
+    (void)fps; (void)params; (void)buffer; (void)player; (void)text;
     C2D_TargetClear(g_bottom, C2D_Color32(18, 27, 38, 255));
     C2D_SceneBegin(g_bottom);
-    C2D_TextBufClear(g_text_buffer);
-    C2D_TextParse(&text, g_text_buffer, buffer);
-    {
-        float width = 0.0f, height = 0.0f, scale = 0.34f;
-        C2D_TextGetDimensions(&text, scale, scale, &width, &height);
-        if (width > 194.0f) scale *= 194.0f / width;
-        if (height * scale / 0.34f > 188.0f) scale *= 188.0f / (height * scale / 0.34f);
-        C2D_DrawText(&text, C2D_WithColor, 5, 4, 0.1f, scale, scale,
-        C2D_Color32(235, 242, 250, 255));
-    }
-    /* Bottom-screen right-side GML Player HP HUD (1.25x scale, bounds-checked against g_sheet). */
+    /* 1. Top-left corner: Larger HP bar (text centered in fntM1) + Larger Rad Flask right next to it! */
     {
         const NtAreaAtlas *atlas = current_atlas();
         const size_t sheet_count = g_sheet ? C2D_SpriteSheetCount(g_sheet) : 0u;
         const NtEntity *pl = nt_game_player(&g_game);
         const int hp = (pl && pl->hp > 0) ? (int)pl->hp : 0;
         const int max_hp = g_game.player_max_hp > 0.0f ? (int)g_game.player_max_hp : 8;
-        const float hs = 1.25f;
-        const float hx = 202.0f, hy = 8.0f;
+        const float hs = 1.65f;
+        const float hx = 6.0f, hy = 8.0f;
         const float fg_w = max_hp > 0 ? 84.0f * hs * ((float)hp / (float)max_hp) : 0.0f;
         const float bg_w = max_hp > 0 ? 84.0f * hs * (g_game.player_last_hp / (float)max_hp) : 0.0f;
         const bool hurt = g_game.player_invulnerability_ticks > 0u;
         char hp_str[24];
-        C2D_Text hp_txt;
         if (atlas && g_sheet && atlas->health_bar_count && atlas->health_bar_frame < sheet_count) {
             C2D_Sprite bar;
             memset(&bar, 0, sizeof(bar));
@@ -2780,38 +4382,152 @@ static void render_hud(unsigned fps)
             }
         }
         if (!hurt || (g_game.player_invulnerability_ticks & 1u)) {
-            float tw = 0.0f, th = 0.0f;
             snprintf(hp_str, sizeof(hp_str), "%d/%d", hp, max_hp);
-            C2D_TextBufClear(g_text_buffer);
-            C2D_TextParse(&hp_txt, g_text_buffer, hp_str);
-            C2D_TextGetDimensions(&hp_txt, 0.46f, 0.46f, &tw, &th);
-            C2D_DrawText(&hp_txt, C2D_WithColor, hx + 44.0f * hs - tw * 0.5f, hy + 2.0f * hs, 0.2f,
-                0.46f, 0.46f, C2D_Color32(255, 255, 255, 255));
+            if (g_font_sheet) {
+                const float tw = nt_font_measure_width(1.45f, hp_str);
+                draw_nt_font_text(hx + 44.0f * hs - tw * 0.5f, hy + 3.5f * hs, 1.45f, hp_str,
+                    C2D_Color32(255, 255, 255, 255));
+            }
+        }
+        /* Larger Rad Flask (sprExpBar 0..16) right next to HP bar in top-left! */
+        if (g_mutation_sheet && nt_mutation_atlas.exp_bar_count >= 17u) {
+            const float rs = 1.55f;
+            const float rx = hx + 88.0f * hs + 6.0f, ry = 4.0f;
+            const uint8_t eframe = nt_game_exp_bar_frame(&g_game);
+            C2D_Sprite esp;
+            if ((g_game.skillpoints > 0u || g_game.ultrapoints > 0u) && nt_mutation_atlas.exp_bar_level_count &&
+                nt_mutation_atlas.exp_bar_level_frame < C2D_SpriteSheetCount(g_mutation_sheet)) {
+                C2D_SpriteFromSheet(&esp, g_mutation_sheet, nt_mutation_atlas.exp_bar_level_frame);
+                if (esp.image.subtex) {
+                    C2D_SpriteSetPos(&esp, rx, ry);
+                    C2D_SpriteSetScale(&esp, rs, rs);
+                    C2D_DrawSprite(&esp);
+                }
+            }
+            if ((unsigned)(nt_mutation_atlas.exp_bar_frame + eframe) < C2D_SpriteSheetCount(g_mutation_sheet)) {
+                C2D_SpriteFromSheet(&esp, g_mutation_sheet, nt_mutation_atlas.exp_bar_frame + eframe);
+                if (esp.image.subtex) {
+                    C2D_SpriteSetPos(&esp, rx, ry);
+                    C2D_SpriteSetScale(&esp, rs, rs);
+                    C2D_DrawSprite(&esp);
+                }
+            }
+            if (g_game.level >= 10u && nt_mutation_atlas.ultra_level_count &&
+                nt_mutation_atlas.ultra_level_frame < C2D_SpriteSheetCount(g_mutation_sheet)) {
+                C2D_SpriteFromSheet(&esp, g_mutation_sheet, nt_mutation_atlas.ultra_level_frame);
+                if (esp.image.subtex) {
+                    C2D_SpriteSetCenter(&esp, 0.5f, 0.5f);
+                    C2D_SpriteSetPos(&esp, rx + 8.0f * rs, ry + 12.0f * rs);
+                    C2D_SpriteSetScale(&esp, rs, rs);
+                    C2D_DrawSprite(&esp);
+                }
+            } else {
+                char lv_str[8];
+                snprintf(lv_str, sizeof(lv_str), "%u", (unsigned)g_game.level);
+                if (g_font_sheet) {
+                    const float lw = nt_font_measure_width(1.35f, lv_str);
+                    draw_nt_font_text(rx + 8.0f * rs - lw * 0.5f, ry + 8.0f * rs, 1.35f, lv_str,
+                        C2D_Color32(255, 255, 255, 255));
+                }
+            }
         }
     }
-    /* Right-side controls guide directly below the HP bar (Normal Run vs Debug Run). */
-    {
-        const char *ctrl = nt_language_get(g_language,
-            g_debug_run_mode ? NT_TEXT_CONTROLS_DEBUG : NT_TEXT_CONTROLS_NORMAL);
-        C2D_Text ctrl_txt;
-        float cw = 0.0f, ch = 0.0f, cscale = 0.34f;
-        C2D_TextBufClear(g_text_buffer);
-        C2D_TextParse(&ctrl_txt, g_text_buffer, ctrl);
-        C2D_TextGetDimensions(&ctrl_txt, cscale, cscale, &cw, &ch);
-        if (cw > 118.0f) cscale *= 118.0f / cw;
-        if (ch * (cscale / 0.34f) > 152.0f) cscale *= 152.0f / (ch * (cscale / 0.34f));
-        C2D_DrawText(&ctrl_txt, C2D_WithColor, 198.0f, 34.0f, 0.15f, cscale, cscale,
-            g_debug_run_mode ? C2D_Color32(255, 235, 165, 255) : C2D_Color32(205, 225, 240, 255));
-        if (g_debug_run_mode) {
-            char spr_line[32];
-            C2D_Text spr_txt;
-            snprintf(spr_line, sizeof(spr_line), "Sprites: %u", g_sprites_drawn_frame);
-            C2D_TextBufClear(g_text_buffer);
-            C2D_TextParse(&spr_txt, g_text_buffer, spr_line);
-            C2D_DrawText(&spr_txt, C2D_WithColor, 198.0f, 148.0f, 0.15f, 0.36f, 0.36f,
-                C2D_Color32(170, 235, 190, 255));
+    /* 2. Directly below HP bar: GML 1:1 Weapon silhouettes + reload sweep inside silhouette! */
+    if (g_weapon_sheet) {
+        const NtWeaponData *slots[2] = { nt_game_current_weapon(&g_game), nt_game_secondary_weapon(&g_game) };
+        const uint16_t reloads[2] = { g_game.reload_frames, g_game.secondary_reload_frames };
+        int si;
+        for (si = 0; si < 2; ++si) {
+            const NtWeaponData *w = slots[si];
+            const NtWeaponAtlasEntry *e = w ? nt_weapon_atlas_find_id(w->id) : NULL;
+            const float sx = (si == 0) ? 26.0f : 96.0f;
+            const float sy = 46.0f;
+            if (!w || !e || !e->count || e->frame >= C2D_SpriteSheetCount(g_weapon_sheet)) continue;
+            {
+                C2D_Sprite sp;
+                C2D_ImageTint out_t, blk_t;
+                u32 out_col = (si == 0) ? C2D_Color32(255, 255, 255, 255) : C2D_Color32(90, 96, 106, 255);
+                if (w->is_golden) out_col = C2D_Color32(255, 215, 65, 255);
+                C2D_SpriteFromSheet(&sp, g_weapon_sheet, e->frame);
+                if (sp.image.subtex && sp.image.subtex->width && sp.image.subtex->height) {
+                    float sc = fminf(36.0f / (float)sp.image.subtex->width, 18.0f / (float)sp.image.subtex->height);
+                    if (sc > 1.35f) sc = 1.35f;
+                    C2D_SpriteSetCenter(&sp, 0.5f, 0.5f);
+                    C2D_SpriteSetScale(&sp, sc, sc);
+                    C2D_PlainImageTint(&out_t, out_col, 1.0f);
+                    C2D_SpriteSetPos(&sp, sx + 1.0f, sy); C2D_DrawSpriteTinted(&sp, &out_t);
+                    C2D_SpriteSetPos(&sp, sx - 1.0f, sy); C2D_DrawSpriteTinted(&sp, &out_t);
+                    C2D_SpriteSetPos(&sp, sx, sy + 1.0f); C2D_DrawSpriteTinted(&sp, &out_t);
+                    C2D_SpriteSetPos(&sp, sx, sy - 1.0f); C2D_DrawSpriteTinted(&sp, &out_t);
+                    C2D_PlainImageTint(&blk_t, C2D_Color32(0, 0, 0, 255), 1.0f);
+                    C2D_SpriteSetPos(&sp, sx, sy); C2D_DrawSpriteTinted(&sp, &blk_t);
+                    if (w->reload_frames > 0u && reloads[si] > 0u) {
+                        float prog = (float)reloads[si] / (float)w->reload_frames;
+                        Tex3DS_SubTexture sub = *sp.image.subtex;
+                        C2D_Image img = sp.image;
+                        C2D_ImageTint rel_t;
+                        const float full_w = (float)sub.width * sc;
+                        const float full_h = (float)sub.height * sc;
+                        if (prog > 1.0f) prog = 1.0f;
+                        sub.width = (u16)fmaxf(1.0f, floorf((float)sub.width * prog));
+                        sub.right = sub.left + (sub.right - sub.left) * prog;
+                        img.subtex = &sub;
+                        C2D_PlainImageTint(&rel_t, C2D_Color32(255, 255, 255, 130), 1.0f);
+                        C2D_DrawImageAt(img, sx - full_w * 0.5f, sy - full_h * 0.5f, 0.25f, &rel_t, sc, sc);
+                    }
+                }
+            }
+            if (w->ammo_type >= 1u && w->ammo_type <= 5u) {
+                char astr[12];
+                const uint16_t cur = g_game.ammo[w->ammo_type];
+                const uint16_t low = nt_ammo_type_pickup_amount[w->ammo_type];
+                u32 acol = (si == 0) ? C2D_Color32(255, 255, 255, 255) : C2D_Color32(180, 190, 200, 255);
+                if (cur == 0u) acol = C2D_Color32(95, 100, 110, 255);
+                else if (cur <= low) acol = (si == 0) ? C2D_Color32(255, 70, 70, 255) : C2D_Color32(140, 140, 140, 255);
+                snprintf(astr, sizeof(astr), "%u", (unsigned)cur);
+                if (g_font_sheet) draw_nt_font_text(sx + 20.0f, sy - 4.0f, 1.15f, astr, acol);
+            }
         }
     }
+    /* 3. Top-right corner: Acquired mutations (larger) + acquired Ultra icon! */
+    if (g_mutation_sheet && nt_mutation_atlas.skill_icon_hud_count > 1u) {
+        unsigned mi;
+        const float icon_sc = 1.35f;
+        const float step = 22.0f;
+        unsigned col_idx = 0u;
+        for (mi = 0u; mi < g_game.mutation_order_count && mi < 12u; ++mi) {
+            const uint8_t mid = g_game.mutation_order[mi];
+            if (mid > 0u && mid < nt_mutation_atlas.skill_icon_hud_count &&
+                (unsigned)(nt_mutation_atlas.skill_icon_hud_frame + mid) < C2D_SpriteSheetCount(g_mutation_sheet)) {
+                C2D_Sprite msp;
+                const unsigned row = col_idx / 5u;
+                const unsigned col = col_idx % 5u;
+                C2D_SpriteFromSheet(&msp, g_mutation_sheet, nt_mutation_atlas.skill_icon_hud_frame + mid);
+                if (msp.image.subtex) {
+                    C2D_SpriteSetPos(&msp, 314.0f - (float)(col + 1u) * step, 6.0f + (float)row * step);
+                    C2D_SpriteSetScale(&msp, icon_sc, icon_sc);
+                    C2D_DrawSprite(&msp);
+                }
+                ++col_idx;
+            }
+        }
+        if (g_game.players[0].active && g_game.players[0].ultra_id_hook > 0u) {
+            const NtUltraData *ud = nt_ultra_find(g_game.player_race_id, g_game.players[0].ultra_id_hook);
+            if (ud && ud->eg_icon_frame < nt_mutation_atlas.eg_skill_icon_count &&
+                (unsigned)(nt_mutation_atlas.eg_skill_icon_frame + ud->eg_icon_frame) < C2D_SpriteSheetCount(g_mutation_sheet)) {
+                C2D_Sprite usp;
+                const unsigned row = col_idx / 5u;
+                const unsigned col = col_idx % 5u;
+                C2D_SpriteFromSheet(&usp, g_mutation_sheet, nt_mutation_atlas.eg_skill_icon_frame + ud->eg_icon_frame);
+                if (usp.image.subtex) {
+                    C2D_SpriteSetPos(&usp, 314.0f - (float)(col + 1u) * step, 6.0f + (float)row * step);
+                    C2D_SpriteSetScale(&usp, 0.72f, 0.72f);
+                    C2D_DrawSprite(&usp);
+                }
+            }
+        }
+    }
+    /* 4. Bottom-center: Larger 5 ammo icons + counts in game font (fntM1) */
     {
         const NtAreaAtlas *atlas = current_atlas();
         const unsigned types[5] = {1u, 2u, 3u, 4u, 5u};
@@ -2830,13 +4546,10 @@ static void render_hud(unsigned fps)
         unsigned i;
         for (i = 0; i < 5u; ++i) {
             const unsigned type = types[i];
-            const float x = 20.0f + (float)i * 56.0f;
-            const unsigned cap = nt_ammo_type_capacity[type];
+            const float x = 28.0f + (float)i * 58.0f;
+            const unsigned cap = nt_game_ammo_cap(&g_game, (uint8_t)type);
             unsigned filled = 0u, icon_index = 0u, bg_index = 0u;
-            char count_text[24];
-            C2D_Text label;
-            /* scripts/scrDrawPlayerHUD/scrDrawPlayerHUD.gml:217-229:
-               frame 0 = full, frame (count-1) = empty -> draw (_frames - ceil(pct * _frames)). */
+            char count_text[16];
             if (icon_counts[i] > 1u) {
                 const unsigned max_f = icon_counts[i] - 1u;
                 if (cap && g_game.ammo[type] > 0u) {
@@ -2855,25 +4568,39 @@ static void render_hud(unsigned fps)
                 C2D_Sprite bg;
                 if (bg_index >= bg_counts[i]) bg_index = bg_counts[i] - 1u;
                 C2D_SpriteFromSheet(&bg, g_sheet, bg_frames[i] + bg_index);
-                C2D_SpriteSetPos(&bg, x + 8.0f, 196.0f);
-                C2D_SpriteSetScale(&bg, 2.0f, 2.0f);
+                C2D_SpriteSetPos(&bg, x, 190.0f);
+                C2D_SpriteSetScale(&bg, 1.95f, 1.95f);
                 C2D_DrawSprite(&bg);
             }
             if (atlas && g_sheet && icon_counts[i]) {
                 C2D_Sprite icon;
                 if (icon_index >= icon_counts[i]) icon_index = icon_counts[i] - 1u;
                 C2D_SpriteFromSheet(&icon, g_sheet, icon_frames[i] + icon_index);
-                C2D_SpriteSetPos(&icon, x + 8.0f, 196.0f);
-                C2D_SpriteSetScale(&icon, 2.0f, 2.0f);
+                C2D_SpriteSetPos(&icon, x, 190.0f);
+                C2D_SpriteSetScale(&icon, 1.95f, 1.95f);
                 C2D_DrawSprite(&icon);
             }
-            snprintf(count_text, sizeof(count_text), "%u/%u",
-                (unsigned)g_game.ammo[type], cap);
-            C2D_TextBufClear(g_text_buffer);
-            C2D_TextParse(&label, g_text_buffer, count_text);
-            C2D_DrawText(&label, C2D_WithColor, x + 2.0f, 224.0f, 0.1f, 0.32f, 0.32f,
-                weapon && weapon->ammo_type == type ? C2D_Color32(255, 238, 120, 255) :
-                C2D_Color32(235, 242, 250, 255));
+            snprintf(count_text, sizeof(count_text), "%u", (unsigned)g_game.ammo[type]);
+            if (g_font_sheet) {
+                const float cw = nt_font_measure_width(1.1f, count_text);
+                draw_nt_font_text(x + 12.0f - cw * 0.5f, 224.0f, 1.1f, count_text,
+                    weapon && weapon->ammo_type == type ? C2D_Color32(255, 238, 120, 255) :
+                    C2D_Color32(235, 242, 250, 255));
+            }
+        }
+    }
+    draw_touch_weapon_card();
+    /* 5. Ability indicator (visual only, in fntM1) centered right above ammo icons */
+    {
+        char ab_text[48];
+        const NtPlayerState *ps = nt_game_player_state(&g_game, 0u);
+        u32 fg_col = C2D_Color32(140, 235, 165, 255);
+        if (ps && ps->ability_state == NT_ABILITY_ACTIVE) fg_col = C2D_Color32(255, 236, 110, 255);
+        else if (ps && ps->ability_state == NT_ABILITY_EMPTY) fg_col = C2D_Color32(255, 120, 120, 255);
+        if (nt_game_format_ability_hud(&g_game, g_language == NT_LANGUAGE_EN,
+            ab_text, sizeof(ab_text)) > 0u && g_font_sheet) {
+            const float aw = nt_font_measure_width(1.0f, ab_text);
+            draw_nt_font_text(160.0f - aw * 0.5f, 172.0f, 1.0f, ab_text, fg_col);
         }
     }
 }
@@ -2881,7 +4608,8 @@ static void render_hud(unsigned fps)
 int main(void)
 {
     bool running = true;
-    bool pending_fire = false, pending_weapon = false, pending_pickup = false;
+    bool pending_fire = false, pending_weapon = false, pending_pickup = false, pending_ability = false;
+    bool select_was_held = false, select_combo_used = false;
     unsigned fps = 0, fps_frames = 0, vsync_index = 0;
     unsigned fps_min_5s = UINT_MAX, fps_max_5s = 0, fps_sum_5s = 0, fps_windows_5s = 0;
     unsigned log_cpu_sum = 0, log_cpu_max = 0, log_gpu_sum = 0, log_gpu_max = 0, log_samples = 0;
@@ -2902,6 +4630,11 @@ int main(void)
     enumerate_areas();
     if (!g_top || !g_bottom || !g_text_buffer || !g_area_id_count) running = false;
     g_char_sheet = C2D_SpriteSheetLoad(nt_charselect_atlas.characters_romfs_path);
+    g_portal_sheet = C2D_SpriteSheetLoad(nt_portal_atlas_romfs_path);
+    g_weapon_sheet = C2D_SpriteSheetLoad(nt_weapon_fx_atlas.romfs_path);
+    g_mutation_sheet = C2D_SpriteSheetLoad(nt_mutation_atlas.romfs_path);
+    g_font_sheet = C2D_SpriteSheetLoad(nt_font_atlas_romfs_path);
+    /* Boss sheets (g_boss_sheet, g_boss_throne_sheet, g_boss_g1_sheet) are lazy-loaded on demand via ensure_boss_sheet(). */
     g_seed = next_random_seed();
     nt_game_init(&g_game, g_seed);
     g_game_ready = true;
@@ -2931,9 +4664,6 @@ int main(void)
         const bool in_normal_run = g_language_confirmed && g_start_mode_confirmed &&
             !g_debug_map_mode && !g_gallery_mode && !g_char_select_mode && !g_debug_run_mode;
         nt3ds_input_poll(&down, &held, &circle, &cstick, &touch);
-        memset(&cstick, 0, sizeof(cstick));
-        hidCstickRead(&cstick);
-        hidTouchRead(&touch);
         memset(&raw_input, 0, sizeof(raw_input));
         raw_input.circle_x = (float)circle.dx / 156.0f;
         raw_input.circle_y = -(float)circle.dy / 156.0f;
@@ -2954,34 +4684,69 @@ int main(void)
         }
         raw_input.up = (held & KEY_UP) != 0; raw_input.down = (held & KEY_DOWN) != 0;
         raw_input.left = (held & KEY_LEFT) != 0; raw_input.right = (held & KEY_RIGHT) != 0;
-        raw_input.touch_active = (held & KEY_TOUCH) != 0;
+        /* Touch-to-pickup weapon card: ONLY triggers on a fresh tap (down & KEY_TOUCH),
+           NEVER while already holding/dragging the touchscreen to aim! Works in Normal, Debug Run & Weapon Room. */
+        {
+            const bool fresh_tap = (down & KEY_TOUCH) != 0;
+            const bool in_card = fresh_tap && g_start_mode_confirmed && !g_gallery_mode &&
+                !g_char_select_mode && !g_paused &&
+                (float)touch.px >= NT_WEP_CARD_X && (float)touch.px <= NT_WEP_CARD_X + NT_WEP_CARD_W &&
+                (float)touch.py >= NT_WEP_CARD_Y && (float)touch.py <= NT_WEP_CARD_Y + NT_WEP_CARD_H &&
+                nt_game_nearest_weapon_pickup(&g_game) != NULL;
+            if (in_card) {
+                raw_input.pickup_pressed = true;
+                pending_pickup = true;
+                raw_input.touch_active = false;
+            } else {
+                raw_input.touch_active = (held & KEY_TOUCH) != 0;
+            }
+        }
         raw_input.touch_x = (float)touch.px; raw_input.touch_y = (float)touch.py;
         if (in_normal_run) {
             const u32 FIRE_KEYS = KEY_R | KEY_ZR;
+            const u32 ABILITY_KEYS = KEY_L | KEY_ZL;
             raw_input.fire_held = (held & FIRE_KEYS) != 0;
             if (down & FIRE_KEYS) { raw_input.fire_pressed = true; pending_fire = true; }
+            raw_input.active_skill_held = (held & ABILITY_KEYS) != 0;
+            if (down & ABILITY_KEYS) { raw_input.active_skill_pressed = true; pending_ability = true; }
             if (down & KEY_A) {
                 raw_input.pickup_pressed = true; pending_pickup = true;
                 if (g_game.game_over) pending_fire = true;
             }
             if (down & KEY_B) { raw_input.cycle_weapon = true; pending_weapon = true; }
-            if (down & KEY_SELECT) { g_paused = !g_paused; }
+            if (nt_input_select_pause_step((held & KEY_SELECT) != 0,
+                (down & ~KEY_SELECT) != 0, &select_was_held, &select_combo_used)) {
+                g_paused = !g_paused;
+            }
             if (down & KEY_START) {
                 raw_input.quit = true;
                 g_paused = false;
+                select_was_held = select_combo_used = false;
                 g_start_mode_confirmed = false;
                 g_debug_map_mode = false;
                 g_debug_run_mode = false;
                 g_gallery_mode = false;
                 leave_sprite_gallery();
                 g_start_mode_cursor = 0u;
-                pending_fire = pending_weapon = pending_pickup = false;
+                pending_fire = pending_weapon = pending_pickup = pending_ability = false;
                 nt_game_clear_transients(&g_game);
             }
         } else {
             size_t binding;
             const u32 down_t = (down & KEY_ZR) ? (down | KEY_R) : down;
+            const u32 ABILITY_KEYS = KEY_L | KEY_ZL;
             raw_input.fire_held = (held & KEY_A) != 0;
+            if (g_debug_run_mode && !g_debug_map_mode && g_start_mode_confirmed && !(held & KEY_SELECT)) {
+                raw_input.active_skill_held = (held & ABILITY_KEYS) != 0;
+                if (down & ABILITY_KEYS) { raw_input.active_skill_pressed = true; pending_ability = true; }
+            }
+            if (g_debug_run_mode && !g_debug_map_mode && g_language_confirmed &&
+                g_start_mode_confirmed && !g_gallery_mode && !g_char_select_mode) {
+                if (nt_input_select_pause_step((held & KEY_SELECT) != 0,
+                    (down & ~KEY_SELECT) != 0, &select_was_held, &select_combo_used)) {
+                    g_paused = !g_paused;
+                }
+            }
             for (binding = 0; binding < NT_CONTROL_TABLE_COUNT; ++binding) {
                 if ((down_t & NT_CONTROL_TABLE[binding].key) != NT_CONTROL_TABLE[binding].key) continue;
                 switch (NT_CONTROL_TABLE[binding].action) {
@@ -2997,19 +4762,37 @@ int main(void)
                     break;
                 case NT_CONTROL_NEXT_AREA:
                     if (g_debug_map_mode && g_start_mode_confirmed) {
-                        if (g_debug_props_mode) step_debug_props_area(-1);
+                        if (g_debug_events_mode) step_debug_event(-1);
+                        else if (g_debug_bosses_mode) step_debug_boss(-1);
+                        else if (g_debug_weapons_mode) step_debug_weapon_class(-1);
+                        else if (g_debug_props_mode) step_debug_props_area(-1);
                         else step_debug_enemy(-1);
                     } else raw_input.next_area = true;
                     break;
                 case NT_CONTROL_NEXT_SUBAREA:
                     if (g_debug_map_mode && g_start_mode_confirmed) {
-                        if (g_debug_props_mode) step_debug_props_area(1);
+                        if (g_debug_events_mode) step_debug_event(1);
+                        else if (g_debug_bosses_mode) step_debug_boss(1);
+                        else if (g_debug_weapons_mode) step_debug_weapon_class(1);
+                        else if (g_debug_props_mode) step_debug_props_area(1);
                         else step_debug_enemy(1);
                     } else raw_input.next_subarea = true;
                     break;
                 case NT_CONTROL_REGENERATE:
                     if (g_debug_map_mode && g_start_mode_confirmed) {
-                        if (g_debug_props_mode) (void)begin_debug_props_room();
+                        if (g_debug_events_mode) {
+                            if (g_game.debug_event_triggered) (void)begin_debug_event_room();
+                            else (void)nt_game_debug_event_trigger(&g_game);
+                        }
+                        else if (g_debug_bosses_mode) (void)begin_debug_boss_room();
+                        else if (g_debug_weapons_mode) {
+                            if (held & KEY_SELECT) {
+                                g_game.debug_show_explo_overlay = !g_game.debug_show_explo_overlay;
+                            } else {
+                                (void)begin_debug_weapon_room();
+                            }
+                        }
+                        else if (g_debug_props_mode) (void)begin_debug_props_room();
                         else (void)begin_debug_enemy_cell();
                     } else raw_input.regenerate = true;
                     break;
@@ -3025,6 +4808,10 @@ int main(void)
                     if (g_start_mode_confirmed) {
                         g_start_mode_confirmed = false;
                         g_debug_map_mode = false;
+                        g_debug_props_mode = false;
+                        g_debug_weapons_mode = false;
+                        g_debug_bosses_mode = false;
+                        g_debug_events_mode = false;
                         g_debug_run_mode = false;
                         g_gallery_mode = false;
                         leave_sprite_gallery();
@@ -3037,11 +4824,27 @@ int main(void)
                     if (g_language_confirmed && g_start_mode_confirmed && !g_gallery_mode &&
                         !g_char_select_mode && !(held & KEY_Y)) {
                         if (g_debug_map_mode) {
-                            g_debug_props_mode = !g_debug_props_mode;
-                            if (g_debug_props_mode) (void)begin_debug_props_room();
-                            else (void)begin_debug_enemy_cell();
+                            if (!g_debug_props_mode && !g_debug_weapons_mode && !g_debug_bosses_mode && !g_debug_events_mode) {
+                                g_debug_props_mode = true;
+                                (void)begin_debug_props_room();
+                            } else if (g_debug_props_mode) {
+                                g_debug_props_mode = false;
+                                g_debug_weapons_mode = true;
+                                (void)begin_debug_weapon_room();
+                            } else if (g_debug_weapons_mode) {
+                                g_debug_weapons_mode = false;
+                                g_debug_bosses_mode = true;
+                                (void)begin_debug_boss_room();
+                            } else if (g_debug_bosses_mode) {
+                                g_debug_bosses_mode = false;
+                                g_debug_events_mode = true;
+                                (void)begin_debug_event_room();
+                            } else {
+                                g_debug_events_mode = false;
+                                (void)begin_debug_enemy_cell();
+                            }
                         } else {
-                            g_paused = !g_paused;
+                            /* Pause in Debug Run is handled on SELECT release via nt_input_select_pause_step. */
                         }
                     }
                     break;
@@ -3065,7 +4868,18 @@ int main(void)
                 g_gallery_state = 0u;
                 if (g_gallery_section == 0u || g_gallery_section == 2u) sync_gallery_area_atlas();
             }
-            if (g_gallery_section == 2u) {
+            if (g_gallery_section == 4u) {
+                const unsigned total_m = (unsigned)NT_MUTATION_COUNT + 3u;
+                if (down & KEY_LEFT) g_gallery_mutation = (g_gallery_mutation + total_m - 1u) % total_m;
+                if (down & KEY_RIGHT) g_gallery_mutation = (g_gallery_mutation + 1u) % total_m;
+            } else if (g_gallery_section == 3u) {
+                if ((down & KEY_LEFT) && nt_arsenal_weapon_count)
+                    g_gallery_weapon = (g_gallery_weapon + (unsigned)nt_arsenal_weapon_count - 1u) %
+                        (unsigned)nt_arsenal_weapon_count;
+                if ((down & KEY_RIGHT) && nt_arsenal_weapon_count)
+                    g_gallery_weapon = (g_gallery_weapon + 1u) % (unsigned)nt_arsenal_weapon_count;
+                if (down & (KEY_UP | KEY_DOWN)) g_gallery_state ^= 1u;
+            } else if (g_gallery_section == 2u) {
                 if ((down & KEY_LEFT) && nt_prop_def_count) {
                     g_gallery_prop = (g_gallery_prop + (unsigned)nt_prop_def_count - 1u) %
                         (unsigned)nt_prop_def_count;
@@ -3136,6 +4950,7 @@ int main(void)
             }
             pending_fire = false;
             pending_weapon = false;
+            pending_ability = false;
             pending_pickup = false;
         } else if (!g_start_mode_confirmed) {
             if ((down & KEY_UP) || circle.dy > 60)
@@ -3164,6 +4979,7 @@ int main(void)
             }
             pending_fire = false;
             pending_weapon = false;
+            pending_ability = false;
             pending_pickup = false;
         }
         if (g_language_confirmed && g_start_mode_confirmed && !g_gallery_mode &&
@@ -3180,13 +4996,109 @@ int main(void)
                 fclose(stress_log);
             }
         }
-        if (g_language_confirmed && g_start_mode_confirmed && !g_debug_map_mode && g_debug_run_mode && !g_paused) {
-            if (intent.next_area) begin_area_change(1);
-            if (intent.next_subarea) begin_subarea_change(1);
-            if (intent.regenerate) {
+        /* Hito 9: adjust Auto-Aim 0..100% (10% steps) via D-Pad Left/Right while paused! */
+        if (g_paused && g_start_mode_confirmed && !g_gallery_mode && !g_char_select_mode) {
+            if (down & KEY_DLEFT) {
+                g_autoaim_percent = g_autoaim_percent >= 10u ? (uint8_t)(g_autoaim_percent - 10u) : 0u;
+                nt_game_set_autoaim_percent(&g_game, 0u, g_autoaim_percent);
+            }
+            if (down & KEY_DRIGHT) {
+                g_autoaim_percent = g_autoaim_percent <= 90u ? (uint8_t)(g_autoaim_percent + 10u) : 100u;
+                nt_game_set_autoaim_percent(&g_game, 0u, g_autoaim_percent);
+            }
+        }
+        nt_game_set_autoaim_percent(&g_game, 0u, g_autoaim_percent);
+        if (g_language_confirmed && g_start_mode_confirmed && !g_debug_map_mode && g_debug_run_mode && !g_paused && !g_game.mutation_screen_active) {
+            if (held & KEY_SELECT) {
+                /* Hito 8 Etapa B/F Debug Run combos:
+                   SELECT+R = Area, SELECT+L = Subarea, SELECT+B = Next Character, SELECT+A = Level Up, SELECT+X = +Mutation. */
+                if (down & KEY_R) begin_area_change(1);
+                if (down & KEY_L) begin_subarea_change(1);
+                if (down & KEY_B) {
+                    const uint8_t next_r = (uint8_t)((g_game.player_race_id % (uint8_t)nt_playable_character_count) + 1u);
+                    nt_game_set_character(&g_game, next_r);
+                }
+                if (down & KEY_A) { nt_game_debug_level_up(&g_game); g_mutation_cursor = 0u; }
+                /* Hito 11 Etapa B: SELECT+X cycles secret zones (100..107); replaces prior +Mut (available via SELECT+A). */
+                if (down & KEY_X) {
+                    enter_debug_secret_area();
+                }
+                /* Revision 5 Etapa B: SELECT + D-Pad tools (0 conflict with existing combos) */
+                if (down & KEY_DLEFT) (void)nt_game_debug_remove_last_mutation(&g_game);
+                if (down & KEY_DRIGHT) {
+                    const uint8_t cur_u = g_game.players[0].ultra_id_hook;
+                    const uint8_t max_u = (g_game.player_race_id == NT_RACE_HORROR) ? 3u : 2u;
+                    (void)nt_game_debug_set_ultra(&g_game, (uint8_t)((cur_u + 1u) % (max_u + 1u)));
+                }
+                if (down & KEY_DUP) {
+                    (void)nt_game_debug_spawn_rad_source(&g_game, g_game.debug_rad_source_cursor);
+                    g_game.debug_rad_source_cursor = (uint8_t)((g_game.debug_rad_source_cursor + 1u) % 6u);
+                }
+                if (down & KEY_DDOWN) {
+                    nt_game_setup_trajectory_test_scene(&g_game);
+                    g_game.world_is_walkable = NULL;
+                    nt_world_props_init(&g_world_props);
+                    g_world_tiles_ready = false;
+                }
+            } else {
+                /* L/ZL = Active Skill (handled above); R = Cycle 121 arsenal weapons. */
+                if (down & KEY_R) nt_game_cycle_arsenal_weapon(&g_game, 1);
+            }
+            if (!(held & KEY_SELECT) && intent.regenerate) {
                 ++g_seed;
                 begin_level_reload();
             }
+        }
+        /* Revisión 7 Etapa B: Boss Room debug tools (X=Freeze, Y=Force Attack, D-Down=Hitboxes) */
+        if (g_debug_map_mode && g_debug_bosses_mode && !g_paused) {
+            if (down & KEY_X) nt_game_debug_boss_toggle_freeze(&g_game);
+            if (down & KEY_Y) nt_game_debug_boss_force_attack(&g_game, (uint8_t)(g_game.debug_boss_forced_attack + 1u));
+            if (down & KEY_DDOWN) nt_game_debug_boss_toggle_hitboxes(&g_game);
+        }
+        /* Prioridad A Etapa B: Crown selection input at full 60 Hz */
+        if (g_game.crown_screen_active && g_game.crown_offer_count > 0u) {
+            const unsigned n = g_game.crown_offer_count;
+            if (down & (KEY_LEFT | KEY_UP | KEY_L)) g_mutation_cursor = (g_mutation_cursor + n - 1u) % n;
+            if (down & (KEY_RIGHT | KEY_DOWN | KEY_R)) g_mutation_cursor = (g_mutation_cursor + 1u) % n;
+            if (down & KEY_A) {
+                (void)nt_game_select_crown_offer(&g_game, (uint8_t)(g_mutation_cursor % n));
+                g_mutation_cursor = 0u;
+            }
+            g_logic_accum_ticks = 0;
+            pending_fire = false; pending_weapon = false; pending_ability = false; pending_pickup = false;
+        }
+        /* Mutation/Ultra selection input at full 60 Hz (BEFORE 30 FPS skip, matching Character Select!) */
+        if (g_game.mutation_screen_active && g_game.mutation_offer_count > 0u) {
+            const unsigned n = g_game.mutation_offer_count;
+            const bool is_ultra = g_game.ultra_screen_active != 0u;
+            if (down & (KEY_LEFT | KEY_UP | KEY_L)) g_mutation_cursor = (g_mutation_cursor + n - 1u) % n;
+            if (down & (KEY_RIGHT | KEY_DOWN | KEY_R)) g_mutation_cursor = (g_mutation_cursor + 1u) % n;
+            if (down & KEY_A) {
+                (void)nt_game_select_mutation_offer(&g_game, (uint8_t)(g_mutation_cursor % n));
+                g_mutation_cursor = 0u;
+            }
+            if (down & KEY_TOUCH) {
+                touchPosition tp;
+                hidTouchRead(&tp);
+                if (tp.py >= 18 && tp.py <= 104) {
+                    const float step = (n >= 5u) ? 58.0f : (is_ultra ? 84.0f : 68.0f);
+                    unsigned bi;
+                    for (bi = 0u; bi < n; ++bi) {
+                        const float cx = 160.0f + ((float)bi - (float)(n - 1u) * 0.5f) * step;
+                        if (fabsf((float)tp.px - cx) <= 28.0f) {
+                            if (bi == g_mutation_cursor) {
+                                (void)nt_game_select_mutation_offer(&g_game, (uint8_t)bi);
+                                g_mutation_cursor = 0u;
+                            } else {
+                                g_mutation_cursor = bi;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            g_logic_accum_ticks = 0;
+            pending_fire = false; pending_weapon = false; pending_ability = false; pending_pickup = false;
         }
         ++vsync_index;
         if (!g_mode_60fps && (vsync_index & 1u)) {
@@ -3215,6 +5127,8 @@ int main(void)
             game_input.fire_pressed = pending_fire;
             game_input.fire_held = intent.fire_held;
             game_input.change_weapon = pending_weapon;
+            game_input.ability_pressed = pending_ability;
+            game_input.ability_held = intent.active_skill_held;
             game_input.aim_valid = intent.aim_valid;
             game_input.aim_degrees = intent.aim_degrees;
         }
@@ -3244,7 +5158,25 @@ int main(void)
                 (void)nt_game_pickup_nearest(&g_game);
                 pending_pickup = false;
             }
+            if (g_game.van_can_board && (down & KEY_A)) {
+                (void)nt_game_try_board_van(&g_game);
+            } else if (down & KEY_A) {
+                /* Secret-route 1:1 interaction: CarVenusFixed (103), IceFlower (105), Vault CrownPickup (100) */
+                (void)nt_game_interact_secret_prop(&g_game);
+            }
             nt_game_step(&g_game, game_input);
+            g_world_props.throne_generators_active = (g_game.throne_active != 0u);
+            if (g_game.cuz_active && !g_game.cuz_crying) {
+                size_t pti;
+                for (pti = 0u; pti < NT_WORLD_PROP_CAPACITY; ++pti) {
+                    const NtWorldProp *wp = &g_world_props.prop_storage[pti];
+                    if (g_world_props.prop_used[pti] && wp->def && wp->dead &&
+                        strcmp(wp->def->name, "VenuzTV") == 0) {
+                        nt_game_trigger_secret_event(&g_game, NT_SEVENT_VENUZ_TV, wp->x, wp->y);
+                        break;
+                    }
+                }
+            }
             nt_world_props_step(&g_world_props);
             /* Trap/Alarm_0.gml + Step_0.gml: Scrapyards flamethrower block alternates Left/Right & Up/Down */
             if ((!g_debug_map_mode || (!g_debug_props_mode && g_game.debug_enemy_name &&
@@ -3276,14 +5208,14 @@ int main(void)
                         if ((tp->trap_fire & 1u) == 0u) {
                             if (tp->trap_side) {
                                 if (!nt_world_sub_is_wall(&g_world_tiles, sx - 1, sy))
-                                    nt_game_spawn_trap_fire(&g_game, tp->x - 4.0f, tp->y + 2.0f, 180.0f);
+                                    nt_game_spawn_trap_fire(&g_game, tp->x - 6.0f, tp->y + 5.0f, 180.0f);
                                 if (!nt_world_sub_is_wall(&g_world_tiles, sx + 1, sy))
-                                    nt_game_spawn_trap_fire(&g_game, tp->x + 20.0f, tp->y + 2.0f, 0.0f);
+                                    nt_game_spawn_trap_fire(&g_game, tp->x + 22.0f, tp->y + 5.0f, 0.0f);
                             } else {
                                 if (!nt_world_sub_is_wall(&g_world_tiles, sx, sy - 1))
-                                    nt_game_spawn_trap_fire(&g_game, tp->x + 8.0f, tp->y - 8.0f, 90.0f);
+                                    nt_game_spawn_trap_fire(&g_game, tp->x + 8.0f, tp->y - 6.0f, 90.0f);
                                 if (!nt_world_sub_is_wall(&g_world_tiles, sx, sy + 1))
-                                    nt_game_spawn_trap_fire(&g_game, tp->x + 8.0f, tp->y + 16.0f, 270.0f);
+                                    nt_game_spawn_trap_fire(&g_game, tp->x + 8.0f, tp->y + 22.0f, 270.0f);
                             }
                         }
                         --tp->trap_fire;
@@ -3321,14 +5253,31 @@ int main(void)
                     if (pr->fading) continue;
                     rad = pr->area_effect ? pr->effect_radius : (pr->slash ? 14.0f : 5.0f);
                     dmg = (int32_t)(pr->damage > 1.0f ? pr->damage : 1.0f);
+                    /* ProtoStatue (X-2): player projectiles open & destroy charged statue -> green ProtoPortal to 100 Vault! */
+                    if (!pr->hostile && g_game.proto_statue_active) {
+                        if (nt_game_damage_proto_statue(&g_game, pr->x, pr->y, rad, (float)dmg) &&
+                            !pr->slash && !pr->area_effect && !pr->bolt) {
+                            (void)nt_game_trigger_projectile_impact(&g_game, pi);
+                        }
+                    }
+                    /* CarVenus/Collision_Shank.gml: Screwdriver melee hit repairs CarVenus -> CarVenusFixed (then press A -> 103 Mansion!) */
+                    if (pr->slash && !pr->hostile && current_area_id() == 3 && !g_game.portal_active) {
+                        const NtWeaponData *cw = nt_game_current_weapon(&g_game);
+                        if (cw && cw->name && (strcmp(cw->name, "Screwdriver") == 0 || strcmp(cw->name, "Golden Screwdriver") == 0)) {
+                            (void)nt_game_repair_venus_car(&g_game, pr->x, pr->y, rad);
+                        }
+                    }
                     hr = nt_world_props_damage_circle(&g_world_props, pr->x, pr->y, rad, dmg,
                         g_level_seed ^ (uint32_t)pi);
                     if (hr.hit) {
                         if (!pr->slash && !pr->area_effect && !pr->bolt) {
-                            /* Properly release allied & enemy projectiles from NtPool so no sprite freezes! */
-                            nt_game_destroy_projectile(&g_game, pi);
+                            /* Rev 4 Etapa E: preserve full weapon Destroy_0 effect (explosion/split/meat) on prop hit! */
+                            (void)nt_game_trigger_projectile_impact(&g_game, pi);
                         }
                         if (hr.destroyed) {
+                            if (hr.raddrop > 0u) {
+                                (void)nt_game_spawn_rads(&g_game, hr.x, hr.y, hr.raddrop);
+                            }
                             if (hr.fx == NT_PROP_FX_DROP_PIZZA_HP) {
                                 if (((g_level_seed ^ (uint32_t)hr.x) % 5u) == 0u)
                                     (void)nt_game_add_pickup(&g_game, NT_PICKUP_HEALTH, hr.x, hr.y, 12.0f, 0u, 2);
@@ -3363,16 +5312,54 @@ int main(void)
                     }
                 }
             }
+            /* Rev 4 Etapa E: PortalShock destroys props in 44px radius (explosive props detonate!) */
+            if (g_game.portal_shock_pending) {
+                unsigned k;
+                const float psx = g_game.portal_shock_x, psy = g_game.portal_shock_y;
+                g_game.portal_shock_pending = 0u;
+                for (k = 0; k < 6u; ++k) {
+                    NtPropHitResult hr = nt_world_props_damage_circle(&g_world_props, psx, psy, 44.0f, 999,
+                        g_level_seed ^ (0x540C0000u + k));
+                    if (!hr.hit) break;
+                    if (hr.destroyed) {
+                        if (hr.fx == NT_PROP_FX_EXPLOSION) nt_game_spawn_explosion(&g_game, hr.x, hr.y, 24.0f, 5.0f, 0u);
+                        else if (hr.fx == NT_PROP_FX_GREEN_EXPLOSION) nt_game_spawn_explosion(&g_game, hr.x, hr.y, 24.0f, 12.0f, 1u);
+                        else if (hr.fx == NT_PROP_FX_TOXIC_GAS) nt_game_spawn_explosion(&g_game, hr.x, hr.y, 24.0f, 5.0f, 3u);
+                        else if (hr.fx == NT_PROP_FX_WATER_MINE) nt_game_spawn_explosion(&g_game, hr.x, hr.y, 24.0f, 5.0f, 4u);
+                    }
+                }
+            }
+            /* Rev 4 Etapa E: explosions chain damage into nearby props (Barrels, Cars, etc.) */
+            if (g_game.explo_prop_pending) {
+                unsigned k;
+                const float epx = g_game.explo_prop_x, epy = g_game.explo_prop_y;
+                const float epr = g_game.explo_prop_rad;
+                const int32_t epd = (int32_t)(g_game.explo_prop_dmg > 1.0f ? g_game.explo_prop_dmg : 5.0f);
+                g_game.explo_prop_pending = 0u;
+                for (k = 0; k < 4u; ++k) {
+                    NtPropHitResult hr = nt_world_props_damage_circle(&g_world_props, epx, epy, epr, epd,
+                        g_level_seed ^ (0xE0C40000u + k));
+                    if (!hr.hit) break;
+                    if (hr.destroyed) {
+                        if (hr.fx == NT_PROP_FX_EXPLOSION) nt_game_spawn_explosion_typed(&g_game, hr.x, hr.y, NT_EXPLO_NORMAL);
+                        else if (hr.fx == NT_PROP_FX_GREEN_EXPLOSION) nt_game_spawn_explosion_typed(&g_game, hr.x, hr.y, NT_EXPLO_GREEN);
+                        else if (hr.fx == NT_PROP_FX_TOXIC_GAS) nt_game_spawn_explosion(&g_game, hr.x, hr.y, 24.0f, 5.0f, 3u);
+                        else if (hr.fx == NT_PROP_FX_WATER_MINE) nt_game_spawn_explosion(&g_game, hr.x, hr.y, 24.0f, 5.0f, 4u);
+                    }
+                }
+            }
             if (g_game.portal_transition_ready && !g_transition_pending) {
-                const NtAreaParams *area_params = current_area_params();
-                if (area_params && g_subarea < area_params->max_subarea) {
-                    nt_game_on_level_advance(&g_game, (uint16_t)current_area_id(),
-                        (uint16_t)(g_subarea + 1));
-                    begin_subarea_change(1);
-                } else {
-                    const int from = current_area_id();
-                    const uint16_t next_area = (from >= 0 && from < 7) ? (uint16_t)(from + 1) : 0u;
-                    nt_game_on_level_advance(&g_game, next_area, 1u);
+                if (g_game.crown_points > 0u && !g_game.crown_screen_active && !g_game.mutation_screen_active) {
+                    /* Prioridad A Etapa B: open Crown selection screen on leaving Crown Vault! */
+                    (void)nt_game_begin_crown_screen(&g_game, (uint32_t)g_loops);
+                    g_mutation_cursor = 0u;
+                } else if ((g_game.skillpoints > 0u || g_game.ultrapoints > 0u) && !g_game.mutation_screen_active && !g_game.crown_screen_active) {
+                    /* Hito 7 / Rev 5: open LevCont mutation/ultra selection screen before next level! */
+                    (void)nt_game_begin_mutation_screen(&g_game);
+                    g_mutation_cursor = 0u;
+                } else if (!g_game.mutation_screen_active && !g_game.crown_screen_active) {
+                    /* Always route through advance_world_after_portal() -> nt_game_resolve_next_stage()
+                       so secret portals (100..107), Vault/Crib return, Cursed Caves, and loops work in every subarea! */
                     advance_world_after_portal();
                 }
             }
@@ -3397,11 +5384,21 @@ int main(void)
             game_input.change_weapon = false;
             pending_fire = false;
             pending_weapon = false;
+            pending_ability = false;
+            pending_pickup = false;
+        }
+        if (g_game.mutation_screen_active && g_game.mutation_offer_count > 0u) {
+            g_logic_accum_ticks = 0; /* Input already handled at full 60 Hz above! */
+            pending_fire = false;
+            pending_weapon = false;
+            pending_ability = false;
             pending_pickup = false;
         }
         if (g_loading_frames) {
             render_loading();
             --g_loading_frames;
+        } else if (g_game.mutation_screen_active) {
+            render_mutation_select_top();
         } else if (g_char_select_mode) {
             render_char_select_top();
         } else if (g_gallery_mode) {
@@ -3501,6 +5498,13 @@ int main(void)
     }
     leave_char_select();
     leave_sprite_gallery();
+    if (g_boss_g1_sheet) { C2D_SpriteSheetFree(g_boss_g1_sheet); g_boss_g1_sheet = NULL; }
+    if (g_boss_throne_sheet) { C2D_SpriteSheetFree(g_boss_throne_sheet); g_boss_throne_sheet = NULL; }
+    if (g_boss_sheet) { C2D_SpriteSheetFree(g_boss_sheet); g_boss_sheet = NULL; }
+    if (g_weapon_sheet) { C2D_SpriteSheetFree(g_weapon_sheet); g_weapon_sheet = NULL; }
+    if (g_mutation_sheet) { C2D_SpriteSheetFree(g_mutation_sheet); g_mutation_sheet = NULL; }
+    if (g_font_sheet) { C2D_SpriteSheetFree(g_font_sheet); g_font_sheet = NULL; }
+    if (g_portal_sheet) { C2D_SpriteSheetFree(g_portal_sheet); g_portal_sheet = NULL; }
     if (g_char_sheet) { C2D_SpriteSheetFree(g_char_sheet); g_char_sheet = NULL; }
     unload_area_atlas();
     if (g_text_buffer) C2D_TextBufDelete(g_text_buffer);

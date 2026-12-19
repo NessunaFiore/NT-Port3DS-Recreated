@@ -14,9 +14,10 @@ include $(DEVKITARM)/3ds_rules
 # Uses relative paths so spaces in the project folder name never break GNU Make.
 #---------------------------------------------------------------------------------
 TARGET := nt3ds_runtime
-APP_TITLE := NT 3DS C99 Runtime - debug
+APP_TITLE := Nuclear Throne 3DS
 APP_DESCRIPTION := Nuclear Throne for Nintendo 3DS
 APP_AUTHOR	:=	Xanny
+ICON		:=	meta/icon.png
 BUILD		:=	build
 SOURCES		:=	source source/platform data
 DATA		:=

@@ -16,12 +16,19 @@ static const NtControlBinding NT_CONTROL_TABLE[] = {
     { KEY_START, NT_CONTROL_QUIT }, { KEY_SELECT, NT_CONTROL_SELECT_MODE }
 };
 /* In Normal Run (remapped in main.c):
- *   R = Fire, A = Pickup, B = Swap weapon, SELECT = Pause, START = Menu,
+ *   R/ZR = Fire, L/ZL = Active Skill, A = Pickup, B = Swap weapon,
+ *   SELECT (release, no combo) = Pause, START = Menu,
+ *   PAUSE + D-Pad Left/Right = Auto-Aim 0%..100% (10% steps, default 0% OFF),
  *   Touch / Circle Pad Pro / New 3DS C-Stick = Aim, Pad/D-Pad = Move.
  *   Area/subarea/seed/stress debug shortcuts are disabled.
  * In Debug Run (godmode + infinite ammo):
- *   Uses NT_CONTROL_TABLE (A = Fire, B = Pickup, Y = Swap, R = Area, L = Subarea,
- *   X = Seed, SELECT = Pause, SELECT+Y = Stress, START = Menu).
+ *   A = Fire, B = Pickup, Y = Swap, L/ZL = Active Skill, R = Cycle 121 weapons,
+ *   X = Seed, SELECT+R = Area, SELECT+L = Subarea, SELECT+Y = Stress,
+ *   SELECT+B = Cycle character, SELECT+A = Level Up + Mutation Screen,
+ *   SELECT+X = Grant next mutation, SELECT+LEFT = Remove last mutation,
+ *   SELECT+RIGHT = Cycle Ultra (0..2/3), SELECT+UP = Spawn Rad source,
+ *   SELECT+DOWN = Trajectory Test Scene (Bolt Marrow / Seeker / Disc),
+ *   SELECT (release, no combo) = Pause, START = Menu.
  * In Enemy Debug Map:
  *   R/L change enemy cell, X resets cell, B returns to menu, A fires.
  */

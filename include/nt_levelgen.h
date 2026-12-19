@@ -12,7 +12,8 @@ enum {
     NT_CANDIDATE_PROP = 1u,
     NT_CANDIDATE_CHEST = 2u,
     NT_CANDIDATE_ENEMY = 4u,
-    NT_CANDIDATE_EXIT = 8u
+    NT_CANDIDATE_EXIT = 8u,
+    NT_CANDIDATE_SERVER = 16u
 };
 
 typedef struct NtLevelGenConfig {
@@ -36,8 +37,11 @@ typedef struct NtLevelGenResult {
     uint16_t maker_peak, frames;
     int16_t area_id;
     uint8_t subarea;
-    uint16_t struct_x0, struct_y0; /* Crib lowx/lowy, Vault altar cx/cy, Palace 7-3 origin */
+    uint16_t struct_x0, struct_y0; /* Crib lowx/lowy, Vault altar cx/cy, Palace 7-3 / HQ 106-3 origin */
     uint16_t struct_x1, struct_y1; /* Crib highx/highy */
+    uint16_t vault_statue_x[2];    /* Vault (100): 2 VaultStatue cells at 128px (CrownPickup/Create_0.gml:41-50) */
+    uint16_t vault_statue_y[2];
+    uint8_t vault_statue_count;
 } NtLevelGenResult;
 
 /* Tiles use 0=void, 1=floor, 2=wall; candidate_flags is one byte per cell. */

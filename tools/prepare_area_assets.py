@@ -2,6 +2,7 @@
 """Build one small floor/wall atlas per GML area; missing frames become placeholders."""
 from __future__ import annotations
 
+import json
 import re
 import struct
 import zlib
@@ -12,6 +13,11 @@ WORKSPACE = PORT_DIR.parent
 REPO = WORKSPACE / "nt-recreated-public"
 MACROS = REPO / "scripts/macros_general/macros_general.gml"
 SPRITES = REPO / "sprites"
+SPRITES_V100_FALLBACKS = [
+    WORKSPACE / "nt-recreated-public-rewrite/AQUI LOS SPRITES Y SONIDOS DE V100/sprites",
+    WORKSPACE / "nt-recreated-public-rewrite/sprites",
+    WORKSPACE / "nt-recreated-public-rewrite/nt-recreated-public-rewrite/sprites",
+]
 OUT_SPRITES = PORT_DIR / "gfx/nt3ds_area_sprites"
 OUT_GFX = PORT_DIR / "gfx"
 OUT_HEADER = PORT_DIR / "include/nt_area_atlases.h"
@@ -52,11 +58,23 @@ def get_areas() -> list[tuple[str, int]]:
     return areas
 
 
+def resolve_sprite_folder(sprite_name: str) -> Path:
+    """AGENTS.md rule: check V99 (nt-recreated-public) first; if missing or has 0 PNGs, fallback to V100 (nt-recreated-public-rewrite)."""
+    primary = SPRITES / sprite_name
+    if primary.is_dir() and any(primary.glob("*.png")):
+        return primary
+    for fb_root in SPRITES_V100_FALLBACKS:
+        cand = fb_root / sprite_name
+        if cand.is_dir() and any(cand.glob("*.png")):
+            return cand
+    return primary
+
+
 def first_png(sprite_name: str) -> tuple[Path | None, str]:
-    folder = SPRITES / sprite_name
+    folder = resolve_sprite_folder(sprite_name)
     metadata = folder / f"{sprite_name}.yy"
     if not metadata.is_file():
-        return None, f"missing sprite metadata: {metadata.relative_to(REPO)}"
+        return None, f"missing sprite metadata: {sprite_name}/{sprite_name}.yy"
     text = metadata.read_text(encoding="utf-8-sig")
     frames = re.search(r'"frames"\s*:\s*\[(.*?)\]\s*,\s*"gridX"', text, re.S)
     if not frames:
@@ -69,10 +87,10 @@ def first_png(sprite_name: str) -> tuple[Path | None, str]:
 
 
 def png_frames(sprite_name: str) -> tuple[list[Path], str]:
-    folder = SPRITES / sprite_name
+    folder = resolve_sprite_folder(sprite_name)
     metadata = folder / f"{sprite_name}.yy"
     if not metadata.is_file():
-        return [], f"missing sprite metadata: {metadata.relative_to(REPO)}"
+        return [], f"missing sprite metadata: {sprite_name}/{sprite_name}.yy"
     text = metadata.read_text(encoding="utf-8-sig")
     frames = re.search(r'"frames"\s*:\s*\[(.*?)\]\s*,\s*"gridX"', text, re.S)
     names = re.findall(r'"name"\s*:\s*"([^"]+)"', frames.group(1)) if frames else []
@@ -89,7 +107,7 @@ def png_frames(sprite_name: str) -> tuple[list[Path], str]:
 
 
 def sprite_origin(sprite_name: str) -> tuple[int, int]:
-    metadata = SPRITES / sprite_name / f"{sprite_name}.yy"
+    metadata = resolve_sprite_folder(sprite_name) / f"{sprite_name}.yy"
     if not metadata.is_file():
         return (0, 0)
     text = metadata.read_text(encoding="utf-8-sig")
@@ -340,15 +358,20 @@ def main() -> None:
         ("Car",                  "sprCarIdle",              "sprCarHurt",              "sprScorchmark",           (3, 5)),
         ("CarVenus",             "sprVenusCar",             "sprVenusCarHurt",         "sprScorchmark",           (3,)),
         ("Trap",                 "sprTrap",                 "sprTrap",                 "sprTrap",                 (3,)),
+        ("TrapScorchMark",       "sprTrapScorchMark",       "sprTrapScorchMark",       "sprTrapScorchMark",       (3,)),
         ("Crystal",              "sprCrystalProp",          "sprCrystalPropHurt",      "sprCrystalPropDead",      (4,)),
         ("Cocoon",               "sprCocoon",               "sprCocoonHurt",           "sprCocoonDead",           (4,)),
         ("SnowMan",              "sprSnowMan",              "sprSnowManHurt",          "sprSnowManDead",          (5,)),
         ("FrozenCar",            "sprFrozenCar",            "sprFrozenCarHurt",        "sprScorchmark",           (5,)),
         ("SodaMachine",          "sprSodaMachine",          "sprSodaMachineHurt",      "sprSodaMachineDead",      (5,)),
+        ("NewsStand",            "sprNewsStand",            "sprNewsStandHurt",        "sprNewsStandDead",        (5,)),
         ("StreetLight",          "sprStreetLight",          "sprStreetLightHurt",      "sprStreetLightDead",      (5,)),
         ("Hydrant",              "sprHydrant",              "sprHydrantHurt",          "sprHydrantDead",          (5,)),
+        ("Icicle",               "sprIcicle",               "sprIcicleHurt",           "sprIcicleDead",           (5,)),
         ("Tube",                 "sprTube",                 "sprTubeHurt",             "sprTubeDead",             (6,)),
         ("MutantTube",           "sprMutantTube",           "sprMutantTubeHurt",       "sprMutantTubeDead",       (6,)),
+        ("Server",               "sprServer",               "sprServerHurt",           "sprServerDead",           (6,)),
+        ("Terminal",             "sprTerminal",             "sprTerminalHurt",         "sprTerminalDead",         (6,)),
         ("Pillar",               "sprNuclearPillar",        "sprNuclearPillarHurt",    "sprNuclearPillarDead",    (7,)),
         ("SmallGenerator",       "sprSmallGenerator",       "sprSmallGeneratorHurt",   "sprSmallGeneratorDead",   (7,)),
         ("ThroneStatue",         "sprThroneStatue",         "sprThroneStatue",         "sprThroneStatueDead",     (7,)),
@@ -359,6 +382,7 @@ def main() -> None:
         ("ProtoChest",           "sprProtoChest",           "sprProtoChest",           "sprProtoChestOpen",       (100,)),
         ("Anchor",               "sprAnchor",               "sprAnchorHurt",           "sprAnchorDead",           (101,)),
         ("WaterPlant",           "sprWaterPlant",           "sprWaterPlantHurt",       "sprWaterPlantDead",       (101,)),
+        ("Coral",                "sprCoral",                "sprCoral",                "sprCoral",                (101,)),
         ("OasisBarrel",          "sprOasisBarrel",          "sprOasisBarrelHurt",      "sprOasisBarrelDead",      (101,)),
         ("WaterMine",            "sprWaterMine",            "sprWaterMineHurt",        "sprWaterMineDead",        (101,)),
         ("PizzaBox",             "sprPizzaBox",             "sprPizzaBoxHurt",         "sprPizzaBoxDead",         (102,)),
@@ -718,6 +742,8 @@ def main() -> None:
         )
         if area_id in (3, 5):
             extra_enemy_sprites = extra_enemy_sprites + (("RedCarThrow", "sprCarThrown"),)
+        if area_id in (2, 4, 101, 105):
+            extra_enemy_sprites = extra_enemy_sprites + (("EnemyBullet3Disappear", "sprEBullet3Disappear"),)
         for projectile_name, sprite_name in extra_enemy_sprites:
             paths, reason = png_frames(sprite_name)
             if not paths:
@@ -854,12 +880,305 @@ def main() -> None:
         ch_count = 1
     else:
         missing.append(("sprCrosshair", ch_reason or "missing crosshair sprite"))
+    # Pack original GML sprLaserSight (Sniper/Draw_0.gml:13) into shared characters atlas
+    ls_paths, ls_reason = png_frames("sprLaserSight")
+    ls_frame = len(char_frames)
+    ls_count = 0
+    ls_origin = sprite_origin("sprLaserSight")
+    if ls_paths:
+        src = ls_paths[0]
+        dest = OUT_SPRITES / "ui_laser_sight_0.png"
+        if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+            dest.write_bytes(src.read_bytes())
+        char_frames.append(dest)
+        ls_count = 1
+    else:
+        missing.append(("sprLaserSight", ls_reason or "missing laser sight sprite"))
+    # Pack Hito 8 Etapa C-D V99 ability sprites into shared characters atlas (0 placeholders)
+    def pack_char_ability(spr_name: str, slug: str) -> tuple[int, int]:
+        pths, rsn = png_frames(spr_name)
+        f0 = len(char_frames)
+        cnt = 0
+        if pths:
+            for idx_p, src in enumerate(pths):
+                dest = OUT_SPRITES / f"ab_{slug}_{idx_p}.png"
+                if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                    dest.write_bytes(src.read_bytes())
+                char_frames.append(dest)
+                cnt += 1
+        else:
+            missing.append((spr_name, rsn or f"missing {spr_name}"))
+        return f0, cnt
+
+    ab_shield_f, ab_shield_c = pack_char_ability("sprShield", "shield")
+    ab_shield_dis_f, ab_shield_dis_c = pack_char_ability("sprShieldDisappear", "shield_dis")
+    ab_mind_f, ab_mind_c = pack_char_ability("sprMindPower", "mindpower")
+    ab_money_f, ab_money_c = pack_char_ability("sprMoney", "money")
+    ab_roboteat_f, ab_roboteat_c = pack_char_ability("sprRobotEat", "roboteat")
+    ab_rogue_chest_f, ab_rogue_chest_c = pack_char_ability("sprRogueAmmoChest", "rogue_chest")
+    ab_rogue_chest_open_f, ab_rogue_chest_open_c = pack_char_ability("sprRogueAmmoChestOpen", "rogue_chest_open")
+    ab_rogue_ammo_f, ab_rogue_ammo_c = pack_char_ability("sprRogueAmmo", "rogue_ammo")
+    ab_rogue_explo_f, ab_rogue_explo_c = pack_char_ability("sprRogueExplosion", "rogue_explo")
+    # Etapa E V99 ability sprites (Plant, Chicken headless, Rebel Ally, Horror Beam, Rogue Strike)
+    ab_tangle_seed_f, ab_tangle_seed_c = pack_char_ability("sprTangleSeed", "tangle_seed")
+    ab_tangle_f, ab_tangle_c = pack_char_ability("sprTangle", "tangle")
+    ab_tangle_kill_f, ab_tangle_kill_c = pack_char_ability("sprTangleKill", "tangle_kill")
+    ab_chk_hl_idle_f, ab_chk_hl_idle_c = pack_char_ability("sprMutant9HeadlessIdle", "chk_hl_idle")
+    ab_chk_hl_walk_f, ab_chk_hl_walk_c = pack_char_ability("sprMutant9HeadlessWalk", "chk_hl_walk")
+    ab_chk_hl_hurt_f, ab_chk_hl_hurt_c = pack_char_ability("sprMutant9HeadlessHurt", "chk_hl_hurt")
+    ab_ally_appear_f, ab_ally_appear_c = pack_char_ability("sprAllyAppear", "ally_appear")
+    ab_ally_idle_f, ab_ally_idle_c = pack_char_ability("sprAllyIdle", "ally_idle")
+    ab_ally_walk_f, ab_ally_walk_c = pack_char_ability("sprAllyWalk", "ally_walk")
+    ab_ally_hurt_f, ab_ally_hurt_c = pack_char_ability("sprAllyHurt", "ally_hurt")
+    ab_ally_dead_f, ab_ally_dead_c = pack_char_ability("sprAllyDead", "ally_dead")
+    ab_ally_gun_f, ab_ally_gun_c = pack_char_ability("sprAllyGun", "ally_gun")
+    ab_ally_dmg_f, ab_ally_dmg_c = pack_char_ability("sprAllyDamage", "ally_dmg")
+    ab_ally_bullet_f, ab_ally_bullet_c = pack_char_ability("sprAllyBullet", "ally_bullet")
+    ab_horror_bullet_f, ab_horror_bullet_c = pack_char_ability("sprHorrorBullet", "horror_bullet")
+    ab_rogue_strike_f, ab_rogue_strike_c = pack_char_ability("sprRogueStrike", "rogue_strike")
+
     (OUT_GFX / "nt3ds_characters.t3s").write_text(
         "--atlas -f rgba4444 -z auto\n" +
         "\n".join(f"nt3ds_area_sprites/{p.name}" for p in char_frames) + "\n",
         encoding="utf-8", newline="\n"
     )
     atlases.append("nt3ds_characters.t3s")
+
+    # Build dedicated universal portals atlas (Revisión 3 Etapa C: all 6 visible portal types)
+    portal_specs = [
+        ("Portal",      "sprPortalSpawn",      "sprPortal",           "sprPortalDisappear"),
+        ("PopoPortal",  "sprPopoPortal",       "sprPopoPortal",       "sprPopoPortalDisappear"),
+        ("ProtoPortal", "sprProtoPortal",      "sprProtoPortal",      "sprProtoPortalDisappear"),
+        ("BigPortal",   "sprBigPortalSpawn",   "sprBigPortal",        "sprBigPortalDisappear"),
+        ("IDPDSpawn",   "sprIDPDPortalCharge", "sprIDPDPortalCharge", "sprIDPDPortalClose"),
+        ("VanSpawn",    "sprVanPortalStart",   "sprVanPortalStart",   "sprVanPortalClose"),
+    ]
+    portal_frames: list[Path] = []
+    portal_cache: dict[str, tuple[int, int]] = {}
+    portal_entries: list[dict] = []
+
+    def pack_portal_sprite(spr_name: str) -> tuple[int, int]:
+        if spr_name in portal_cache:
+            return portal_cache[spr_name]
+        paths, reason = png_frames(spr_name)
+        start = len(portal_frames)
+        if not paths:
+            dest = OUT_SPRITES / f"portal_{spr_name}_0.png"
+            placeholder(dest, len(portal_frames) + 300)
+            portal_frames.append(dest)
+            missing.append((spr_name, reason or "missing portal sprite"))
+            portal_cache[spr_name] = (start, 1)
+            return (start, 1)
+        for fi, src in enumerate(paths):
+            dest = OUT_SPRITES / f"portal_{spr_name}_{fi}.png"
+            if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                dest.write_bytes(src.read_bytes())
+            portal_frames.append(dest)
+        portal_cache[spr_name] = (start, len(paths))
+        return (start, len(paths))
+
+    for pname, s_spawn, s_idle, s_dis in portal_specs:
+        sf, sc = pack_portal_sprite(s_spawn)
+        id_f, id_c = pack_portal_sprite(s_idle)
+        df, dc = pack_portal_sprite(s_dis)
+        portal_entries.append({
+            "name": pname,
+            "spawn_frame": sf, "spawn_count": sc,
+            "idle_frame": id_f, "idle_count": id_c,
+            "disappear_frame": df, "disappear_count": dc,
+        })
+    (OUT_GFX / "nt3ds_portals.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{p.name}" for p in portal_frames) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_portals.t3s")
+
+    # Build dedicated universal weapons + weapon-FX atlas (Hito 6 Etapa B: all 101 in-scope weapons)
+    wep_data_c = (PORT_DIR / "data/nt_weapon_data.c").read_text(encoding="utf-8", errors="replace")
+    arsenal_block = wep_data_c.split("const NtWeaponData nt_arsenal_weapons[] = {")[1].split("};")[0]
+    arsenal_wep_specs = re.findall(
+        r'\{(\d+)u,\s*"([^"]+)",\s*"[^"]*",\s*\d+u,\s*\d+u,\s*(?:true|false),\s*\d+u,\s*-?\d+,\s*"([^"]+)"',
+        arsenal_block,
+    )
+    weapon_frames: list[Path] = []
+    weapon_cache: dict[str, tuple[int, int, tuple[int, int]]] = {}
+    weapon_atlas_entries: list[dict] = []
+
+    def pack_weapon_sprite(spr_name: str, max_frames: int = 2) -> tuple[int, int, tuple[int, int]]:
+        if spr_name in weapon_cache:
+            return weapon_cache[spr_name]
+        paths, reason = png_frames(spr_name)
+        ox, oy = sprite_origin(spr_name)
+        start = len(weapon_frames)
+        if not paths:
+            dest = OUT_SPRITES / f"wep_{spr_name}_0.png"
+            placeholder(dest, len(weapon_frames) + 400)
+            weapon_frames.append(dest)
+            missing.append((spr_name, reason or "missing weapon sprite"))
+            weapon_cache[spr_name] = (start, 1, (ox, oy))
+            return (start, 1, (ox, oy))
+        use_paths = paths[:max_frames] if max_frames > 0 else paths
+        for fi, src in enumerate(use_paths):
+            dest = OUT_SPRITES / f"wep_{spr_name}_{fi}.png"
+            if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                dest.write_bytes(src.read_bytes())
+            weapon_frames.append(dest)
+        weapon_cache[spr_name] = (start, len(use_paths), (ox, oy))
+        return (start, len(use_paths), (ox, oy))
+
+    for wid_s, _sym, spr_name in arsenal_wep_specs:
+        wf, wc, (wox, woy) = pack_weapon_sprite(spr_name, max_frames=0)
+        weapon_atlas_entries.append({
+            "id": int(wid_s), "sprite": spr_name,
+            "frame": wf, "count": wc, "ox": wox, "oy": woy,
+        })
+
+    # Pack weapon-bound FX sprites (Hito 6 Etapa B/C)
+    fx_specs = [
+        ("bolt_trail", "sprBoltTrail", 0),
+        ("plasma_trail", "sprPlasmaTrail", 0),
+        ("laser_sight_player", "sprLaserSightPlayer", 1),
+        ("melee_hit_wall", "sprMeleeHitWall", 0),
+        ("deflect", "sprDeflect", 0),
+        ("smoke", "sprSmoke", 0),
+        ("dust", "sprDust", 0),
+        ("gold_chest", "sprGoldChest", 0),
+        ("gold_chest_open", "sprGoldChestOpen", 0),
+        ("small_explosion", "sprSmallExplosion", 0),
+        ("green_explosion", "sprGreenExplosion", 0),
+        ("meat_explosion", "sprMeatExplosion", 0),
+        ("blood_streak", "sprBloodStreak", 0),
+        ("laser_start", "sprLaserStart", 0),
+        ("laser_end", "sprLaserEnd", 0),
+        ("lightning_spawn", "sprLightningSpawn", 0),
+        ("lightning_hit", "sprLightningHit", 0),
+    ]
+    wep_fx = {}
+    for key, spr_name, mf in fx_specs:
+        ff, fc, (fox, foy) = pack_weapon_sprite(spr_name, max_frames=mf)
+        wep_fx[key] = (ff, fc, fox, foy)
+
+    # Pack ALL player projectile sprites (1:1 GML, universal across all areas/modes)
+    proj_block = wep_data_c.split("nt_proj_sprite_names[NT_PROJ_SPRITE_COUNT] = {")[1].split("};")[0]
+    proj_spr_names = re.findall(r'"([^"]+)"', proj_block)
+    proj_atlas_entries: list[dict] = []
+    for pi, pspr in enumerate(proj_spr_names, 1):
+        pf, pc, (pox, poy) = pack_weapon_sprite(pspr, max_frames=0)
+        proj_atlas_entries.append({
+            "id": pi, "sprite": pspr, "frame": pf, "count": pc, "ox": pox, "oy": poy,
+        })
+
+    (OUT_GFX / "nt3ds_weapons.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{p.name}" for p in weapon_frames) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_weapons.t3s")
+
+    # Build dedicated universal Rads + Mutations HUD/Gallery atlas (Hito 7 Etapa B/C)
+    mut_frames: list[Path] = []
+    mut_cache: dict[str, tuple[int, int]] = {}
+    def pack_mut_sprite(spr_name: str) -> tuple[int, int]:
+        if spr_name in mut_cache:
+            return mut_cache[spr_name]
+        paths, reason = png_frames(spr_name)
+        start = len(mut_frames)
+        if not paths:
+            dest = OUT_SPRITES / f"mut_{spr_name}_0.png"
+            placeholder(dest, len(mut_frames) + 600)
+            mut_frames.append(dest)
+            missing.append((spr_name, reason or "missing mutation/rad sprite"))
+            mut_cache[spr_name] = (start, 1)
+            return (start, 1)
+        for fi, src in enumerate(paths):
+            dest = OUT_SPRITES / f"mut_{spr_name}_{fi}.png"
+            if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                dest.write_bytes(src.read_bytes())
+            mut_frames.append(dest)
+        mut_cache[spr_name] = (start, len(paths))
+        return (start, len(paths))
+
+    mut_specs = [
+        ("rad", "sprRad"),
+        ("big_rad", "sprBigRad"),
+        ("eat_rad", "sprEatRad"),
+        ("eat_big_rad", "sprEatBigRad"),
+        ("eat_rad_plut", "sprEatRadPlut"),
+        ("eat_big_rad_plut", "sprEatBigRadPlut"),
+        ("exp_bar", "sprExpBar"),
+        ("exp_bar_level", "sprExpBarLevel"),
+        ("ultra_level", "sprUltraLevel"),
+        ("level_up", "sprLevelUp"),
+        ("level_up_text", "sprLevelUpText"),
+        ("mutation_splat", "sprMutationSplat"),
+        ("skill_icon", "sprSkillIcon"),
+        ("skill_icon_hud", "sprSkillIconHUD"),
+        ("strong_spirit", "sprStrongSpirit"),
+        ("strong_spirit_refill", "sprStrongSpiritRefill"),
+        ("hammer_head", "sprHammerHead"),
+        ("hammer_head_near", "sprHammerHeadNear"),
+        ("gamma_guts", "sprGammaGuts"),
+        ("blood_lust", "sprBloodLust"),
+        ("sharp_teeth", "sprSharpTeeth"),
+        ("rabbit_paw", "sprRabbitPaw"),
+        ("recycle_gland", "sprRecycleGland"),
+        ("lucky_shot", "sprLuckyShot"),
+        ("impact_wrists", "sprImpactWrists"),
+        ("eg_skill_icon", "sprEGSkillIcon"),
+        ("level_ultra_text", "sprLevelUltraText"),
+    ]
+    mut_atlas = {}
+    for key, spr_name in mut_specs:
+        mut_atlas[key] = pack_mut_sprite(spr_name)
+    (OUT_GFX / "nt3ds_mutations.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{p.name}" for p in mut_frames) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_mutations.t3s")
+
+    # Build original GML pixel font atlas (fonts/fntM1/fntM1.png + fntM1.yy)
+    from PIL import Image as _PilImage
+    font_yy_path = REPO / "fonts" / "fntM1" / "fntM1.yy"
+    font_png_path = REPO / "fonts" / "fntM1" / "fntM1.png"
+    font_frames: list[Path] = []
+    font_glyphs: list[dict] = []
+    if font_yy_path.is_file() and font_png_path.is_file():
+        font_yy_txt = re.sub(r",(\s*[}\]])", r"\1", font_yy_path.read_text(encoding="utf-8", errors="replace"))
+        font_yy = json.loads(font_yy_txt)
+        glyph_map = font_yy.get("glyphs", {})
+        font_img = _PilImage.open(font_png_path).convert("RGBA")
+        wanted_codes = list(range(32, 127)) + [
+            161, 191, 193, 201, 205, 209, 211, 218, 220,
+            225, 233, 237, 241, 243, 250, 252,
+        ]
+        for code in wanted_codes:
+            g = glyph_map.get(str(code))
+            if not g:
+                continue
+            gx, gy, gw, gh = int(g["x"]), int(g["y"]), int(g["w"]), int(g["h"])
+            if gw <= 0 or gh <= 0:
+                continue
+            frame_idx = len(font_frames)
+            dest = OUT_SPRITES / f"fntM1_{code}.png"
+            crop = font_img.crop((gx, gy, gx + gw, gy + gh))
+            crop.save(dest)
+            font_frames.append(dest)
+            font_glyphs.append({
+                "code": code,
+                "frame": frame_idx,
+                "w": gw,
+                "h": gh,
+                "offset": int(g.get("offset", 0)),
+                "shift": int(g.get("shift", gw + 1)),
+            })
+    (OUT_GFX / "nt3ds_font.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{p.name}" for p in font_frames) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_font.t3s")
 
     # Build character select UI atlas (sprCharSelect icons 1..12, sprCharSplat, sprBigPortrait 1..12)
     cs_frames: list[Path] = []
@@ -906,6 +1225,118 @@ def main() -> None:
         encoding="utf-8", newline="\n"
     )
     atlases.append("nt3ds_charselect.t3s")
+
+    # Build Hito 10 Boss atlases (0 placeholders; 3 sheets all <60% of 1024x1024)
+    boss_frames_0: list[Path] = []
+    boss_frames_1: list[Path] = []
+    boss_frames_2: list[Path] = []
+    boss_atlas_entries: list[dict] = []
+    # (boss_id, sheet, slug, idle, walk, hurt, dead, fire, sp1, sp2, sp3, gun)
+    # Each anim tuple is (spr_name, cap) or None.
+    boss_specs = [
+        (0, 2, "banditboss",
+            ("sprBanditBossIdle", 4), ("sprBanditBossWalk", 4), ("sprBanditBossHurt", 2), ("sprBanditBossDead", 4),
+            ("sprBanditBossFire", 2), ("sprBanditBossTell", 2), ("sprBanditBossDash", 3), ("sprBanditBossStop", 2),
+            ("sprBanditBossGun", 1)),
+        (1, 2, "scrapboss",
+            ("sprScrapBossIdle", 4), ("sprScrapBossWalk", 4), ("sprScrapBossHurt", 2), ("sprScrapBossDead", 4),
+            ("sprScrapBossFire", 3), ("sprScrapBossSleep", 3), ("sprScrapBossIntro", 4), ("sprScrapBossCharge", 3),
+            ("sprScrapBossStop", 2)),
+        (2, 2, "lilhunter",
+            ("sprLilHunter", 4), ("sprLilHunterWalk", 4), ("sprLilHunterHurt", 2), ("sprLilHunterDead", 3),
+            ("sprLilHunterLiftStart", 2), ("sprLilHunterLift", 2), ("sprLilHunterLand", 2), ("sprLilHunterLandEnd", 2),
+            ("sprLilHunterGun", 1)),
+        (3, 0, "frogqueen",
+            ("sprFrogQueenIdle", 6), ("sprFrogQueenWalk", 4), ("sprFrogQueenHurt", 2), ("sprFrogQueenDead", 3),
+            ("sprFrogQueenFire", 3), None, None, None, None),
+        (4, 0, "hypercrystal",
+            ("sprHyperCrystalIdle", 4), None, ("sprHyperCrystalHurt", 2), ("sprHyperCrystalDead", 4),
+            None, None, None, None, None),
+        (5, 0, "technomancer",
+            ("sprTechnoMancerInactive", 1), ("sprTechnoMancer", 3), ("sprTechnoMancerHurt", 2), ("sprTechnoMancerDead", 3),
+            ("sprTechnoMancerFire1", 3), ("sprTechnoMancerFire2", 3), None, None, None),
+        (6, 1, "nothing",
+            ("sprNothingMiddle", 0), ("sprNothingOn", 2), ("sprNothingOff", 1), ("sprNothingDeath", 2),
+            None, None, None, None, None),
+        (7, 1, "nothing2",
+            ("sprNothing2Idle", 4), None, ("sprNothing2Hurt", 2), ("sprNothing2Death", 2),
+            None, None, None, None, None),
+        (8, 0, "van",
+            ("sprVanDrive", 3), None, ("sprVanHurt", 2), ("sprVanDead", 3),
+            None, ("sprVanDeactivate", 4), ("sprVanDeactivated", 1), None, None),
+        (9, 0, "hostilehorror",
+            ("sprEnemyHorrorIdle", 4), ("sprEnemyHorrorWalk", 4), ("sprEnemyHorrorHurt", 2), ("sprEnemyHorrorDead", 4),
+            None, None, None, None, None),
+        (10, 2, "last",
+            ("sprLastIdle", 4), ("sprLastDash", 2), ("sprLastHurt", 2), ("sprLastDeath", 4),
+            ("sprLastSpin", 4), ("sprLastDashStart", 2), ("sprLastWarpOut", 3), None, None),
+    ]
+    def pack_boss_anim(sheet_frames: list[Path], slug: str, state: str, spec: tuple[str, int] | None) -> tuple[int, int, tuple[int, int]]:
+        if spec is None:
+            return 0, 0, (0, 0)
+        spr_name, cap = spec
+        pths, rsn = png_frames(spr_name)
+        if not pths:
+            pths = [OUT_SPRITES / f"boss_{slug}_{state}_placeholder.png"]
+            placeholder(pths[0], len(slug) + len(state))
+            missing.append((spr_name, rsn or f"missing boss sprite {spr_name}"))
+        elif cap > 0 and len(pths) > cap:
+            step = max(1, len(pths) // cap)
+            pths = [pths[min(i * step, len(pths) - 1)] for i in range(cap)]
+        f0 = len(sheet_frames)
+        for idx_p, src in enumerate(pths):
+            dest = OUT_SPRITES / f"boss_{slug}_{state}_{idx_p}.png"
+            if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                dest.write_bytes(src.read_bytes())
+            sheet_frames.append(dest)
+        return f0, len(pths), sprite_origin(spr_name)
+
+    for bid, sh, slug, ispec, wspec, hspec, dspec, fspec, s1spec, s2spec, s3spec, gspec in boss_specs:
+        sf = boss_frames_0 if sh == 0 else (boss_frames_1 if sh == 1 else boss_frames_2)
+        i_f, i_c, i_o = pack_boss_anim(sf, slug, "idle", ispec)
+        w_f, w_c, w_o = pack_boss_anim(sf, slug, "walk", wspec) if wspec else (i_f, i_c, i_o)
+        h_f, h_c, h_o = pack_boss_anim(sf, slug, "hurt", hspec)
+        d_f, d_c, d_o = pack_boss_anim(sf, slug, "dead", dspec)
+        fi_f, fi_c, _ = pack_boss_anim(sf, slug, "fire", fspec)
+        s1_f, s1_c, _ = pack_boss_anim(sf, slug, "sp1", s1spec)
+        s2_f, s2_c, _ = pack_boss_anim(sf, slug, "sp2", s2spec)
+        s3_f, s3_c, _ = pack_boss_anim(sf, slug, "sp3", s3spec)
+        g_f, g_c, g_o = pack_boss_anim(sf, slug, "gun", gspec)
+        boss_atlas_entries.append({
+            "boss_id": bid, "sheet": sh,
+            "idle_frame": i_f, "idle_count": i_c, "idle_ox": i_o[0], "idle_oy": i_o[1],
+            "walk_frame": w_f, "walk_count": w_c, "walk_ox": w_o[0], "walk_oy": w_o[1],
+            "hurt_frame": h_f, "hurt_count": h_c, "hurt_ox": h_o[0], "hurt_oy": h_o[1],
+            "dead_frame": d_f, "dead_count": d_c, "dead_ox": d_o[0], "dead_oy": d_o[1],
+            "fire_frame": fi_f, "fire_count": fi_c,
+            "sp1_frame": s1_f, "sp1_count": s1_c,
+            "sp2_frame": s2_f, "sp2_count": s2_c,
+            "sp3_frame": s3_f, "sp3_count": s3_c,
+            "gun_frame": g_f, "gun_count": g_c, "gun_ox": g_o[0], "gun_oy": g_o[1],
+        })
+    bfire_f, bfire_c, _ = pack_boss_anim(boss_frames_2, "fx", "bluefire", ("sprFireLilHunter", 4))
+    bmis_f, bmis_c, _ = pack_boss_anim(boss_frames_2, "fx", "bigdogmissile", ("sprScrapBossMissileIdle", 2))
+    bslh_f, bslh_c, _ = pack_boss_anim(boss_frames_2, "fx", "sleephurt", ("sprScrapBossSleepHurt", 2))
+    cuz_i_f, cuz_i_c, _ = pack_boss_anim(boss_frames_2, "fx", "cuzidle", ("sprCuzIdle", 6))
+    cuz_c_f, cuz_c_c, _ = pack_boss_anim(boss_frames_2, "fx", "cuzcry", ("sprCuzCry", 6))
+    (OUT_GFX / "nt3ds_bosses.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{p.name}" for p in boss_frames_0) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_bosses.t3s")
+    (OUT_GFX / "nt3ds_bosses_throne.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{p.name}" for p in boss_frames_1) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_bosses_throne.t3s")
+    (OUT_GFX / "nt3ds_bosses_g1.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{p.name}" for p in boss_frames_2) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_bosses_g1.t3s")
 
     header = """#ifndef NT_AREA_ATLASES_H
 #define NT_AREA_ATLASES_H
@@ -1079,6 +1510,34 @@ typedef struct NtCharacterAtlasSprite {
     uint16_t idle_frame, idle_count, walk_frame, walk_count, hurt_frame, hurt_count, dead_frame, dead_count;
     int16_t idle_origin_x, idle_origin_y, walk_origin_x, walk_origin_y, hurt_origin_x, hurt_origin_y, dead_origin_x, dead_origin_y;
 } NtCharacterAtlasSprite;
+typedef struct NtAbilityAtlas {
+    unsigned shield_frame, shield_count;
+    unsigned shield_dis_frame, shield_dis_count;
+    unsigned mind_power_frame, mind_power_count;
+    unsigned money_frame, money_count;
+    unsigned robot_eat_frame, robot_eat_count;
+    unsigned rogue_chest_frame, rogue_chest_count;
+    unsigned rogue_chest_open_frame, rogue_chest_open_count;
+    unsigned rogue_ammo_frame, rogue_ammo_count;
+    unsigned rogue_explo_frame, rogue_explo_count;
+    unsigned tangle_seed_frame, tangle_seed_count;
+    unsigned tangle_frame, tangle_count;
+    unsigned tangle_kill_frame, tangle_kill_count;
+    unsigned chicken_hl_idle_frame, chicken_hl_idle_count;
+    unsigned chicken_hl_walk_frame, chicken_hl_walk_count;
+    unsigned chicken_hl_hurt_frame, chicken_hl_hurt_count;
+    unsigned ally_appear_frame, ally_appear_count;
+    unsigned ally_idle_frame, ally_idle_count;
+    unsigned ally_walk_frame, ally_walk_count;
+    unsigned ally_hurt_frame, ally_hurt_count;
+    unsigned ally_dead_frame, ally_dead_count;
+    unsigned ally_gun_frame, ally_gun_count;
+    unsigned ally_dmg_frame, ally_dmg_count;
+    unsigned ally_bullet_frame, ally_bullet_count;
+    unsigned horror_bullet_frame, horror_bullet_count;
+    unsigned rogue_strike_frame, rogue_strike_count;
+} NtAbilityAtlas;
+
 typedef struct NtCharSelectAtlas {
     const char *characters_romfs_path;
     const char *charselect_romfs_path;
@@ -1087,7 +1546,104 @@ typedef struct NtCharSelectAtlas {
     uint16_t portrait_frame, portrait_count;
     uint16_t crosshair_frame, crosshair_count;
     int16_t crosshair_origin_x, crosshair_origin_y;
+    uint16_t laser_sight_frame, laser_sight_count;
+    int16_t laser_sight_origin_x, laser_sight_origin_y;
 } NtCharSelectAtlas;
+typedef struct NtPortalAtlasEntry {
+    const char *name;
+    uint16_t spawn_frame, spawn_count;
+    uint16_t idle_frame, idle_count;
+    uint16_t disappear_frame, disappear_count;
+} NtPortalAtlasEntry;
+typedef struct NtWeaponAtlasEntry {
+    uint16_t weapon_id;
+    const char *sprite_symbol;
+    uint16_t frame, count;
+    int16_t origin_x, origin_y;
+} NtWeaponAtlasEntry;
+typedef struct NtWeaponFxAtlas {
+    const char *romfs_path;
+    uint16_t bolt_trail_frame, bolt_trail_count;
+    uint16_t plasma_trail_frame, plasma_trail_count;
+    uint16_t laser_sight_player_frame, laser_sight_player_count;
+    uint16_t melee_hit_wall_frame, melee_hit_wall_count;
+    uint16_t deflect_frame, deflect_count;
+    uint16_t smoke_frame, smoke_count;
+    uint16_t dust_frame, dust_count;
+    uint16_t gold_chest_frame, gold_chest_count;
+    uint16_t gold_chest_open_frame, gold_chest_open_count;
+    uint16_t small_explosion_frame, small_explosion_count;
+    uint16_t green_explosion_frame, green_explosion_count;
+    uint16_t meat_explosion_frame, meat_explosion_count;
+    uint16_t blood_streak_frame, blood_streak_count;
+    uint16_t laser_start_frame, laser_start_count;
+    uint16_t laser_end_frame, laser_end_count;
+    uint16_t lightning_spawn_frame, lightning_spawn_count;
+    uint16_t lightning_hit_frame, lightning_hit_count;
+} NtWeaponFxAtlas;
+typedef struct NtMutationAtlas {
+    const char *romfs_path;
+    uint16_t rad_frame, rad_count;
+    uint16_t big_rad_frame, big_rad_count;
+    uint16_t eat_rad_frame, eat_rad_count;
+    uint16_t eat_big_rad_frame, eat_big_rad_count;
+    uint16_t eat_rad_plut_frame, eat_rad_plut_count;
+    uint16_t eat_big_rad_plut_frame, eat_big_rad_plut_count;
+    uint16_t exp_bar_frame, exp_bar_count;
+    uint16_t exp_bar_level_frame, exp_bar_level_count;
+    uint16_t ultra_level_frame, ultra_level_count;
+    uint16_t level_up_frame, level_up_count;
+    uint16_t level_up_text_frame, level_up_text_count;
+    uint16_t mutation_splat_frame, mutation_splat_count;
+    uint16_t skill_icon_frame, skill_icon_count;
+    uint16_t skill_icon_hud_frame, skill_icon_hud_count;
+    uint16_t strong_spirit_frame, strong_spirit_count;
+    uint16_t strong_spirit_refill_frame, strong_spirit_refill_count;
+    uint16_t hammer_head_frame, hammer_head_count;
+    uint16_t hammer_head_near_frame, hammer_head_near_count;
+    uint16_t gamma_guts_frame, gamma_guts_count;
+    uint16_t blood_lust_frame, blood_lust_count;
+    uint16_t sharp_teeth_frame, sharp_teeth_count;
+    uint16_t rabbit_paw_frame, rabbit_paw_count;
+    uint16_t recycle_gland_frame, recycle_gland_count;
+    uint16_t lucky_shot_frame, lucky_shot_count;
+    uint16_t impact_wrists_frame, impact_wrists_count;
+    uint16_t eg_skill_icon_frame, eg_skill_icon_count;
+    uint16_t level_ultra_text_frame, level_ultra_text_count;
+} NtMutationAtlas;
+typedef struct NtFontGlyph {
+    uint16_t code;
+    uint16_t frame;
+    uint8_t w, h;
+    int8_t offset;
+    uint8_t shift;
+} NtFontGlyph;
+typedef struct NtBossAtlasEntry {
+    uint8_t boss_id;
+    uint8_t sheet;
+    uint16_t idle_frame, idle_count;
+    uint16_t walk_frame, walk_count;
+    uint16_t hurt_frame, hurt_count;
+    uint16_t dead_frame, dead_count;
+    uint16_t fire_frame, fire_count;
+    uint16_t sp1_frame, sp1_count;
+    uint16_t sp2_frame, sp2_count;
+    uint16_t sp3_frame, sp3_count;
+    uint16_t gun_frame, gun_count;
+    int16_t idle_origin_x, idle_origin_y;
+    int16_t walk_origin_x, walk_origin_y;
+    int16_t hurt_origin_x, hurt_origin_y;
+    int16_t dead_origin_x, dead_origin_y;
+    int16_t gun_origin_x, gun_origin_y;
+} NtBossAtlasEntry;
+typedef struct NtBossFxAtlas {
+    const char *g1_romfs_path;
+    uint16_t blue_fire_frame, blue_fire_count;
+    uint16_t bigdog_missile_frame, bigdog_missile_count;
+    uint16_t sleep_hurt_frame, sleep_hurt_count;
+    uint16_t cuz_idle_frame, cuz_idle_count;
+    uint16_t cuz_cry_frame, cuz_cry_count;
+} NtBossFxAtlas;
 extern const NtAreaAtlas nt_area_atlases[];
 extern const size_t nt_area_atlas_count;
 extern const NtEnemyAtlasSprite nt_area1_enemy_sprites[];
@@ -1098,13 +1654,37 @@ extern const NtPropAtlasSprite nt_world_prop_sprites[];
 extern const size_t nt_world_prop_sprite_count;
 extern const NtCharacterAtlasSprite nt_character_sprites[];
 extern const size_t nt_character_sprite_count;
+extern const NtAbilityAtlas nt_ability_atlas;
 extern const NtCharSelectAtlas nt_charselect_atlas;
+extern const char *const nt_portal_atlas_romfs_path;
+extern const NtPortalAtlasEntry nt_portal_atlas_entries[];
+extern const size_t nt_portal_atlas_count;
+extern const NtWeaponAtlasEntry nt_weapon_atlas_entries[];
+extern const size_t nt_weapon_atlas_count;
+extern const NtWeaponAtlasEntry nt_proj_atlas_entries[];
+extern const size_t nt_proj_atlas_count;
+extern const NtWeaponFxAtlas nt_weapon_fx_atlas;
+extern const NtMutationAtlas nt_mutation_atlas;
+extern const char *const nt_font_atlas_romfs_path;
+extern const NtFontGlyph nt_font_glyphs[];
+extern const size_t nt_font_glyph_count;
+extern const char *const nt_boss_atlas_romfs_path;
+extern const char *const nt_boss_throne_atlas_romfs_path;
+extern const NtBossFxAtlas nt_boss_fx_atlas;
+extern const NtBossAtlasEntry nt_boss_atlas_entries[];
+extern const size_t nt_boss_atlas_count;
 const NtAreaAtlas *nt_area_atlas_find(int area_id);
 const NtEnemyAtlasSprite *nt_area1_enemy_sprite_find(const char *name);
 const NtEnemyAtlasSprite *nt_area_enemy_sprite_find(int area_id, const char *name);
 const NtPropAtlasSprite *nt_area_prop_sprite_find(int area_id, const char *name);
 const NtEnemyAtlasSprite *nt_area_mimic_sprite_find(int area_id, const char *name);
 const NtCharacterAtlasSprite *nt_character_sprite_find(uint8_t race_id);
+const NtPortalAtlasEntry *nt_portal_atlas_find(const char *name);
+const NtWeaponAtlasEntry *nt_weapon_atlas_find_id(uint16_t weapon_id);
+const NtWeaponAtlasEntry *nt_weapon_atlas_find_sprite(const char *sprite_symbol);
+const NtWeaponAtlasEntry *nt_proj_atlas_find_id(uint8_t proj_sprite_id);
+const NtFontGlyph *nt_font_glyph_find(uint16_t code);
+const NtBossAtlasEntry *nt_boss_atlas_find(uint8_t boss_id);
 #endif
 """
     source_lines = ['#include "nt_area_atlases.h"', "#include <string.h>", ""]
@@ -1360,13 +1940,110 @@ const NtCharacterAtlasSprite *nt_character_sprite_find(uint8_t race_id);
           for c in char_entries],
         "};",
         "const size_t nt_character_sprite_count = sizeof(nt_character_sprites) / sizeof(nt_character_sprites[0]);",
-        f'const NtCharSelectAtlas nt_charselect_atlas = {{"romfs:/gfx/nt3ds_characters.t3x", "romfs:/gfx/nt3ds_charselect.t3x", {cs_icon_frame}, {cs_icon_count}, {cs_splat_frame}, {cs_portrait_frame}, {cs_portrait_count}, {ch_frame}, {ch_count}, {ch_origin[0]}, {ch_origin[1]}}};',
+        f'const NtAbilityAtlas nt_ability_atlas = {{{ab_shield_f}, {ab_shield_c}, {ab_shield_dis_f}, {ab_shield_dis_c}, {ab_mind_f}, {ab_mind_c}, {ab_money_f}, {ab_money_c}, {ab_roboteat_f}, {ab_roboteat_c}, {ab_rogue_chest_f}, {ab_rogue_chest_c}, {ab_rogue_chest_open_f}, {ab_rogue_chest_open_c}, {ab_rogue_ammo_f}, {ab_rogue_ammo_c}, {ab_rogue_explo_f}, {ab_rogue_explo_c}, {ab_tangle_seed_f}, {ab_tangle_seed_c}, {ab_tangle_f}, {ab_tangle_c}, {ab_tangle_kill_f}, {ab_tangle_kill_c}, {ab_chk_hl_idle_f}, {ab_chk_hl_idle_c}, {ab_chk_hl_walk_f}, {ab_chk_hl_walk_c}, {ab_chk_hl_hurt_f}, {ab_chk_hl_hurt_c}, {ab_ally_appear_f}, {ab_ally_appear_c}, {ab_ally_idle_f}, {ab_ally_idle_c}, {ab_ally_walk_f}, {ab_ally_walk_c}, {ab_ally_hurt_f}, {ab_ally_hurt_c}, {ab_ally_dead_f}, {ab_ally_dead_c}, {ab_ally_gun_f}, {ab_ally_gun_c}, {ab_ally_dmg_f}, {ab_ally_dmg_c}, {ab_ally_bullet_f}, {ab_ally_bullet_c}, {ab_horror_bullet_f}, {ab_horror_bullet_c}, {ab_rogue_strike_f}, {ab_rogue_strike_c}}};',
+        f'const NtCharSelectAtlas nt_charselect_atlas = {{"romfs:/gfx/nt3ds_characters.t3x", "romfs:/gfx/nt3ds_charselect.t3x", {cs_icon_frame}, {cs_icon_count}, {cs_splat_frame}, {cs_portrait_frame}, {cs_portrait_count}, {ch_frame}, {ch_count}, {ch_origin[0]}, {ch_origin[1]}, {ls_frame}, {ls_count}, {ls_origin[0]}, {ls_origin[1]}}};',
         "const NtCharacterAtlasSprite *nt_character_sprite_find(uint8_t race_id)",
         "{",
         "    size_t i;",
         "    for (i = 0; i < nt_character_sprite_count; ++i)",
         "        if (nt_character_sprites[i].race_id == race_id) return &nt_character_sprites[i];",
         "    return &nt_character_sprites[0];",
+        "}",
+        'const char *const nt_portal_atlas_romfs_path = "romfs:/gfx/nt3ds_portals.t3x";',
+        "const NtPortalAtlasEntry nt_portal_atlas_entries[] = {",
+        *[f'    {{"{p["name"]}", {p["spawn_frame"]}, {p["spawn_count"]}, {p["idle_frame"]}, {p["idle_count"]}, {p["disappear_frame"]}, {p["disappear_count"]}}},'
+          for p in portal_entries],
+        "};",
+        "const size_t nt_portal_atlas_count = sizeof(nt_portal_atlas_entries) / sizeof(nt_portal_atlas_entries[0]);",
+        "const NtPortalAtlasEntry *nt_portal_atlas_find(const char *name)",
+        "{",
+        "    size_t i;",
+        "    if (!name) return &nt_portal_atlas_entries[0];",
+        "    for (i = 0; i < nt_portal_atlas_count; ++i)",
+        "        if (strcmp(nt_portal_atlas_entries[i].name, name) == 0) return &nt_portal_atlas_entries[i];",
+        "    return &nt_portal_atlas_entries[0];",
+        "}",
+        "const NtWeaponAtlasEntry nt_weapon_atlas_entries[] = {",
+        *[f'    {{{w["id"]}u, "{w["sprite"]}", {w["frame"]}, {w["count"]}, {w["ox"]}, {w["oy"]}}},'
+          for w in weapon_atlas_entries],
+        "};",
+        "const size_t nt_weapon_atlas_count = sizeof(nt_weapon_atlas_entries) / sizeof(nt_weapon_atlas_entries[0]);",
+        "const NtWeaponAtlasEntry nt_proj_atlas_entries[] = {",
+        *[f'    {{{p["id"]}u, "{p["sprite"]}", {p["frame"]}, {p["count"]}, {p["ox"]}, {p["oy"]}}},'
+          for p in proj_atlas_entries],
+        "};",
+        "const size_t nt_proj_atlas_count = sizeof(nt_proj_atlas_entries) / sizeof(nt_proj_atlas_entries[0]);",
+        f'const NtWeaponFxAtlas nt_weapon_fx_atlas = {{"romfs:/gfx/nt3ds_weapons.t3x", '
+        f'{wep_fx["bolt_trail"][0]}, {wep_fx["bolt_trail"][1]}, '
+        f'{wep_fx["plasma_trail"][0]}, {wep_fx["plasma_trail"][1]}, '
+        f'{wep_fx["laser_sight_player"][0]}, {wep_fx["laser_sight_player"][1]}, '
+        f'{wep_fx["melee_hit_wall"][0]}, {wep_fx["melee_hit_wall"][1]}, '
+        f'{wep_fx["deflect"][0]}, {wep_fx["deflect"][1]}, '
+        f'{wep_fx["smoke"][0]}, {wep_fx["smoke"][1]}, '
+        f'{wep_fx["dust"][0]}, {wep_fx["dust"][1]}, '
+        f'{wep_fx["gold_chest"][0]}, {wep_fx["gold_chest"][1]}, '
+        f'{wep_fx["gold_chest_open"][0]}, {wep_fx["gold_chest_open"][1]}, '
+        f'{wep_fx["small_explosion"][0]}, {wep_fx["small_explosion"][1]}, '
+        f'{wep_fx["green_explosion"][0]}, {wep_fx["green_explosion"][1]}, '
+        f'{wep_fx["meat_explosion"][0]}, {wep_fx["meat_explosion"][1]}, '
+        f'{wep_fx["blood_streak"][0]}, {wep_fx["blood_streak"][1]}, '
+        f'{wep_fx["laser_start"][0]}, {wep_fx["laser_start"][1]}, '
+        f'{wep_fx["laser_end"][0]}, {wep_fx["laser_end"][1]}, '
+        f'{wep_fx["lightning_spawn"][0]}, {wep_fx["lightning_spawn"][1]}, '
+        f'{wep_fx["lightning_hit"][0]}, {wep_fx["lightning_hit"][1]}}};',
+        f'const NtMutationAtlas nt_mutation_atlas = {{"romfs:/gfx/nt3ds_mutations.t3x", '
+        + ", ".join(f'{mut_atlas[k][0]}, {mut_atlas[k][1]}' for k, _ in mut_specs) + "};",
+        'const char *const nt_font_atlas_romfs_path = "romfs:/gfx/nt3ds_font.t3x";',
+        "const NtFontGlyph nt_font_glyphs[] = {",
+        *[f'    {{{g["code"]}u, {g["frame"]}u, {g["w"]}u, {g["h"]}u, {g["offset"]}, {g["shift"]}u}},'
+          for g in font_glyphs],
+        "};",
+        "const size_t nt_font_glyph_count = sizeof(nt_font_glyphs) / sizeof(nt_font_glyphs[0]);",
+        "const NtFontGlyph *nt_font_glyph_find(uint16_t code)",
+        "{",
+        "    size_t i;",
+        "    if (code >= 32u && code <= 126u && (size_t)(code - 32u) < nt_font_glyph_count &&",
+        "        nt_font_glyphs[code - 32u].code == code) {",
+        "        return &nt_font_glyphs[code - 32u];",
+        "    }",
+        "    for (i = 0; i < nt_font_glyph_count; ++i)",
+        "        if (nt_font_glyphs[i].code == code) return &nt_font_glyphs[i];",
+        "    return 0;",
+        "}",
+        "const NtWeaponAtlasEntry *nt_weapon_atlas_find_id(uint16_t weapon_id)",
+        "{",
+        "    size_t i;",
+        "    for (i = 0; i < nt_weapon_atlas_count; ++i)",
+        "        if (nt_weapon_atlas_entries[i].weapon_id == weapon_id) return &nt_weapon_atlas_entries[i];",
+        "    return 0;",
+        "}",
+        "const NtWeaponAtlasEntry *nt_weapon_atlas_find_sprite(const char *sprite_symbol)",
+        "{",
+        "    size_t i;",
+        "    if (!sprite_symbol) return 0;",
+        "    for (i = 0; i < nt_weapon_atlas_count; ++i)",
+        "        if (strcmp(nt_weapon_atlas_entries[i].sprite_symbol, sprite_symbol) == 0) return &nt_weapon_atlas_entries[i];",
+        "    return 0;",
+        "}",
+        "const NtWeaponAtlasEntry *nt_proj_atlas_find_id(uint8_t proj_sprite_id)",
+        "{",
+        "    if (proj_sprite_id == 0u || (size_t)proj_sprite_id > nt_proj_atlas_count) return 0;",
+        "    return &nt_proj_atlas_entries[proj_sprite_id - 1u];",
+        "}",
+        'const char *const nt_boss_atlas_romfs_path = "romfs:/gfx/nt3ds_bosses.t3x";',
+        'const char *const nt_boss_throne_atlas_romfs_path = "romfs:/gfx/nt3ds_bosses_throne.t3x";',
+        f'const NtBossFxAtlas nt_boss_fx_atlas = {{"romfs:/gfx/nt3ds_bosses_g1.t3x", {bfire_f}u, {bfire_c}u, {bmis_f}u, {bmis_c}u, {bslh_f}u, {bslh_c}u, {cuz_i_f}u, {cuz_i_c}u, {cuz_c_f}u, {cuz_c_c}u}};',
+        "const NtBossAtlasEntry nt_boss_atlas_entries[] = {",
+        *[f'    {{{b["boss_id"]}u, {b["sheet"]}u, {b["idle_frame"]}u, {b["idle_count"]}u, {b["walk_frame"]}u, {b["walk_count"]}u, {b["hurt_frame"]}u, {b["hurt_count"]}u, {b["dead_frame"]}u, {b["dead_count"]}u, {b["fire_frame"]}u, {b["fire_count"]}u, {b["sp1_frame"]}u, {b["sp1_count"]}u, {b["sp2_frame"]}u, {b["sp2_count"]}u, {b["sp3_frame"]}u, {b["sp3_count"]}u, {b["gun_frame"]}u, {b["gun_count"]}u, {b["idle_ox"]}, {b["idle_oy"]}, {b["walk_ox"]}, {b["walk_oy"]}, {b["hurt_ox"]}, {b["hurt_oy"]}, {b["dead_ox"]}, {b["dead_oy"]}, {b["gun_ox"]}, {b["gun_oy"]}}},'
+          for b in boss_atlas_entries],
+        "};",
+        "const size_t nt_boss_atlas_count = sizeof(nt_boss_atlas_entries) / sizeof(nt_boss_atlas_entries[0]);",
+        "const NtBossAtlasEntry *nt_boss_atlas_find(uint8_t boss_id)",
+        "{",
+        "    size_t i;",
+        "    for (i = 0; i < nt_boss_atlas_count; ++i)",
+        "        if (nt_boss_atlas_entries[i].boss_id == boss_id) return &nt_boss_atlas_entries[i];",
+        "    return 0;",
         "}",
         "",
     ))

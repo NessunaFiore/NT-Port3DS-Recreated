@@ -3,26 +3,40 @@
 #include "nt_rng.h"
 #include <string.h>
 
-static uint8_t nt_roll_tile_frame(NtRng *rng, uint32_t rare_denom) {
-    /*
-     * Floor/Create_0.gml:8-13: random(500) < 1 -> 3 else choose(0x7, 1, 2) + choose(0, 4)
-     * Wall/Create_0.gml:6-11:  random(150) < 1 -> 3 else choose(0x7, 1, 2) + choose(0, 4)
-     */
+static uint8_t nt_roll_floor_frame(NtRng *rng) {
+    /* Floor/Create_0.gml:8-13: random(500) < 1 -> 3 else choose(0x7, 1, 2) + choose(0, 4) */
     uint32_t r;
     uint8_t base;
     uint8_t off;
-    if (nt_rng_bounded(rng, rare_denom) == 0u) {
+    if (nt_rng_bounded(rng, 500u) == 0u) {
         return 3u;
     }
     r = nt_rng_bounded(rng, 9u);
-    if (r < 7u) {
-        base = 0u;
-    } else if (r == 7u) {
-        base = 1u;
+    base = (r < 7u) ? 0u : (r == 7u ? 1u : 2u);
+    off = (nt_rng_bounded(rng, 2u) == 0u) ? 0u : 4u;
+    return (uint8_t)((base + off) & 7u);
+}
+
+static uint8_t nt_roll_wall_frame(NtRng *rng, bool *out_top_hi) {
+    /*
+     * Wall/Create_0.gml:16-30:
+     *   if (random(150) < 1) image_index = 3; else image_index = choose(0x7, 1, 2);
+     *   image_index += choose(0, 4);  // -> 0..7 (frame 7 = 3 + 4!)
+     *   topindex = (random(200) < 1) ? 3 : choose(0x7, 1, 2) + choose(0, 4, 8);
+     * For 12-frame WallTop (Labs 6, Vault 100, Cursed Caves 104), bit 7 encodes +8 tier (1/3).
+     */
+    uint8_t base;
+    uint8_t off;
+    if (nt_rng_bounded(rng, 150u) == 0u) {
+        base = 3u;
     } else {
-        base = 2u;
+        uint32_t r = nt_rng_bounded(rng, 9u);
+        base = (r < 7u) ? 0u : (r == 7u ? 1u : 2u);
     }
     off = (nt_rng_bounded(rng, 2u) == 0u) ? 0u : 4u;
+    if (out_top_hi) {
+        *out_top_hi = (nt_rng_bounded(rng, 3u) == 0u);
+    }
     return (uint8_t)((base + off) & 7u);
 }
 
@@ -40,12 +54,12 @@ static uint8_t nt_roll_wall_outindex(NtRng *rng) {
 static bool nt_area_allows_styleb(int16_t area_id, uint8_t subarea) {
     /*
      * Floor/Create_0.gml:30 (area_campfire excluded)
-     * FloorMaker/Create_0.gml:3 + GenCont/Alarm_0.gml (Vault 100, Crib 107, Palace 7-3 excluded)
+     * FloorMaker/Create_0.gml:4,13,27 (Vault 100, Crib 107, Palace 7-3, HQ 106-3 excluded)
      */
     if (area_id == 0 || area_id == 100 || area_id == 107) {
         return false;
     }
-    if (area_id == 7 && subarea == 3) {
+    if ((area_id == 7 || area_id == 106) && subarea == 3) {
         return false;
     }
     return true;
@@ -149,7 +163,7 @@ bool nt_world_tiles_build(NtWorldTiles *wt,
                 continue;
             }
             {
-                uint8_t frame = nt_roll_tile_frame(&rng, 500u);
+                uint8_t frame = nt_roll_floor_frame(&rng);
                 uint8_t meta = frame & NT_FLOOR_META_FRAME_MASK;
                 if (allow_styleb) {
                     /* Cluster styleb by 4x4 floor-cell blocks to emulate FloorMaker.styleb rooms */
@@ -258,10 +272,12 @@ bool nt_world_tiles_build(NtWorldTiles *wt,
                 if (sy > max_sy) max_sy = sy;
             }
             if (k == NT_SUB_WALL) {
-                uint8_t frame = nt_roll_tile_frame(&rng, 150u);
+                bool top_hi = false;
+                uint8_t frame = nt_roll_wall_frame(&rng, &top_hi);
                 uint8_t out_idx = nt_roll_wall_outindex(&rng);
                 sub_meta[sidx] = (uint8_t)((frame & NT_SUB_META_FRAME_MASK) |
-                    ((out_idx << NT_SUB_META_OUT_SHIFT) & NT_SUB_META_OUT_MASK));
+                    ((out_idx << NT_SUB_META_OUT_SHIFT) & NT_SUB_META_OUT_MASK) |
+                    (top_hi ? NT_SUB_META_TOP_HI_BIT : 0u));
                 nt_world_tiles_refresh_bot_visible(wt, sx, sy);
             } else if (k == NT_SUB_TOP_SMALL) {
                 /* TopSmall/Create_0.gml:17: image_index = irandom(image_number) */
@@ -307,30 +323,143 @@ NtWallOutlineRect nt_world_wall_lrwh(const NtWorldTiles *wt, int sx, int sy) {
 }
 
 void nt_world_area_bg_color(int16_t area_id, uint8_t *out_r, uint8_t *out_g, uint8_t *out_b) {
-    /* scripts/scrArea/scrArea.gml:103-123 (GMS2 #RRGGBB hex literals) */
-    uint8_t r = 0u, g = 0u, b = 0u;
+    /* scripts/scrArea/scrArea.gml:60-89 (scrAreaGetBackroundColor, GMS2 #RRGGBB hex literals) */
+    uint8_t r = 0x6Au, g = 0x7Au, b = 0xAFu;
     switch (area_id) {
-        case 0:   r = 0x00u; g = 0x00u; b = 0x00u; break; /* area_campfire */
-        case 1:   r = 0x00u; g = 0x00u; b = 0x00u; break; /* area_desert */
-        case 2:   r = 0x08u; g = 0x0Du; b = 0x01u; break; /* area_sewers (#080d01) */
-        case 3:   r = 0x00u; g = 0x00u; b = 0x00u; break; /* area_scrapyards */
-        case 4:   r = 0x06u; g = 0x02u; b = 0x0Cu; break; /* area_caves (#06020c) */
-        case 5:   r = 0x0Eu; g = 0x13u; b = 0x44u; break; /* area_city (#0e1344) */
-        case 6:   r = 0x00u; g = 0x00u; b = 0x00u; break; /* area_labs */
-        case 7:   r = 0x0Du; g = 0x01u; b = 0x01u; break; /* area_palace (#0d0101) */
-        case 100: r = 0x00u; g = 0x03u; b = 0x0Eu; break; /* area_vault (#00030e) */
-        case 101: r = 0x01u; g = 0x2Bu; b = 0x43u; break; /* area_oasis (#012b43) */
-        case 102: r = 0x09u; g = 0x00u; b = 0x12u; break; /* area_pizza_sewers (#090012) */
-        case 103: r = 0x12u; g = 0x00u; b = 0x14u; break; /* area_mansion (#120014) */
-        case 104: r = 0x42u; g = 0x00u; b = 0x00u; break; /* area_cursed_caves (#420000) */
-        case 105: r = 0x14u; g = 0x00u; b = 0x01u; break; /* area_jungle (#140001) */
-        case 106: r = 0x00u; g = 0x24u; b = 0x8Cu; break; /* area_hq (#00248c) */
-        case 107: r = 0x12u; g = 0x00u; b = 0x14u; break; /* area_crib (#120014) */
-        default:  r = 0x00u; g = 0x00u; b = 0x00u; break;
+        case 0:   r = 0x6Au; g = 0x7Au; b = 0xAFu; break; /* area_campfire (#6a7aaf) */
+        case 1:   r = 0xAFu; g = 0x8Fu; b = 0x6Au; break; /* area_desert (#af8f6a) */
+        case 2:   r = 0x4Cu; g = 0x59u; b = 0x46u; break; /* area_sewers (#4c5946) */
+        case 3:   r = 0x8Au; g = 0x96u; b = 0x9Eu; break; /* area_scrapyards (#8a969e) */
+        case 4:   r = 0x81u; g = 0x52u; b = 0xBCu; break; /* area_caves (#8152bc) */
+        case 5:   r = 0xB4u; g = 0xBDu; b = 0xC5u; break; /* area_city (#b4bdc5) */
+        case 6:   r = 0x09u; g = 0x1Cu; b = 0x20u; break; /* area_labs (#091c20) */
+        case 7:   r = 0x61u; g = 0x1Du; b = 0x24u; break; /* area_palace (#611d24) */
+        case 100: r = 0x43u; g = 0x35u; b = 0x23u; break; /* area_vault (#433523) */
+        case 101: r = 0x51u; g = 0xD1u; b = 0xC8u; break; /* area_oasis (#51d1c8) */
+        case 102: r = 0xA0u; g = 0x4Bu; b = 0x63u; break; /* area_pizza_sewers (#a04b63) */
+        case 103: r = 0xEEu; g = 0xF0u; b = 0xF2u; break; /* area_mansion (#eef0f2) */
+        case 104: r = 0xFFu; g = 0x9Cu; b = 0x23u; break; /* area_cursed_caves (#ff9c23) */
+        case 105: r = 0x2Au; g = 0x90u; b = 0x0Cu; break; /* area_jungle (#2a900c) */
+        case 106: r = 0xF5u; g = 0xFAu; b = 0xFBu; break; /* area_hq (#f5fafb) */
+        case 107: r = 0xEEu; g = 0xF0u; b = 0xF2u; break; /* area_crib (#eef0f2) */
+        default:  r = 0x6Au; g = 0x7Au; b = 0xAFu; break;
     }
     if (out_r) *out_r = r;
     if (out_g) *out_g = g;
     if (out_b) *out_b = b;
+}
+
+unsigned nt_world_sub_top_frame(uint8_t sub_meta, unsigned top_count) {
+    unsigned base = (unsigned)(sub_meta & NT_SUB_META_FRAME_MASK);
+    if (top_count == 0u) return 0u;
+    if (top_count > 8u && (sub_meta & NT_SUB_META_TOP_HI_BIT)) {
+        /* Wall/Create_0.gml:29: +8 tier maps base (0..3) -> (8..11) */
+        return (8u + (base & 3u)) % top_count;
+    }
+    return base % top_count;
+}
+
+unsigned nt_world_tiles_add_small_walls(NtWorldTiles *wt,
+    const uint8_t *tiles_32, float start_x, float start_y,
+    uint8_t max_subarea, uint16_t loops, uint32_t seed) {
+    NtRng rng;
+    unsigned placed = 0u;
+    uint16_t cx, cy;
+    int16_t area;
+    bool is_last;
+    if (!wt || !wt->sub_kind || !wt->sub_meta || !tiles_32) return 0u;
+    area = wt->area_id;
+    is_last = (wt->subarea >= max_subarea);
+    nt_rng_seed(&rng, seed ^ 0x534D574Cu ^ ((uint32_t)(uint16_t)area << 8) ^ (uint32_t)wt->subarea);
+
+    /* HQ 106-3: 4 fixed interior Wall pillars (FloorMaker/Create_0.gml:85-88) */
+    if (area == 106 && is_last) {
+        const int ox = (int)(start_x / 32.0f) * 2;
+        const int oy = (int)(start_y / 32.0f) * 2;
+        static const int px[4] = { -4, -4, 5, 5 };
+        static const int py[4] = { -13, -4, -13, -4 };
+        int k;
+        for (k = 0; k < 4; ++k) {
+            int sx = ox + px[k], sy = oy + py[k];
+            if (sx > 1 && sy > 1 && sx < (int)wt->sub_width - 2 && sy < (int)wt->sub_height - 2) {
+                size_t sidx = (size_t)sy * (size_t)wt->sub_width + (size_t)sx;
+                if (wt->sub_kind[sidx] == NT_SUB_FLOOR) {
+                    bool top_hi = false;
+                    uint8_t frame = nt_roll_wall_frame(&rng, &top_hi);
+                    uint8_t out_idx = nt_roll_wall_outindex(&rng);
+                    wt->sub_kind[sidx] = NT_SUB_WALL;
+                    wt->sub_meta[sidx] = (uint8_t)((frame & NT_SUB_META_FRAME_MASK) |
+                        ((out_idx << NT_SUB_META_OUT_SHIFT) & NT_SUB_META_OUT_MASK) |
+                        (top_hi ? NT_SUB_META_TOP_HI_BIT : 0u));
+                    nt_world_tiles_refresh_bot_visible(wt, sx, sy);
+                    nt_world_tiles_refresh_bot_visible(wt, sx, sy - 1);
+                    ++placed;
+                }
+            }
+        }
+        return placed;
+    }
+
+    /* scrPopProps.gml:12-16 exclusions */
+    if (area == 106 || area == 100 || (area == 0 && loops == 0u) || area == 107 ||
+        area == 6 || area == 102 || (area == 3 && is_last) || (area == 7 && is_last)) {
+        return 0u;
+    }
+
+    for (cy = 1u; cy + 1u < wt->height; ++cy) {
+        for (cx = 1u; cx + 1u < wt->width; ++cx) {
+            size_t cidx = (size_t)cy * (size_t)wt->width + (size_t)cx;
+            float fx, fy, dx, dy;
+            int sx, sy, nx, ny;
+            bool blocked_neighbor = false;
+            if (tiles_32[cidx] != NT_TILE_FLOOR) continue;
+            /* scrPopProps.gml:15: exclude sprFloor2B in Sewers */
+            if (area == 2 && wt->floor_meta && (wt->floor_meta[cidx] & NT_FLOOR_META_STYLEB_BIT)) continue;
+            fx = (float)cx * 32.0f + 16.0f;
+            fy = (float)cy * 32.0f + 16.0f;
+            dx = fx - start_x;
+            dy = fy - start_y;
+            if (dx * dx + dy * dy <= 100.0f * 100.0f) continue; /* _spawn_distance > 100 */
+            if (nt_rng_bounded(&rng, 5u) != 0u) continue;        /* random(5) < 1 */
+            if (area == 5 && nt_rng_bounded(&rng, 3u) != 0u) continue; /* City extra 1/3 */
+            /* Only place inside open 3x3 floor pockets so a 16x16 pillar never blocks a 1-tile corridor */
+            for (ny = -1; ny <= 1 && !blocked_neighbor; ++ny) {
+                for (nx = -1; nx <= 1; ++nx) {
+                    if (tiles_32[(size_t)((int)cy + ny) * (size_t)wt->width + (size_t)((int)cx + nx)] != NT_TILE_FLOOR) {
+                        blocked_neighbor = true;
+                        break;
+                    }
+                }
+            }
+            if (blocked_neighbor) continue;
+            sx = (int)cx * 2 + (int)nt_rng_bounded(&rng, 2u);
+            sy = (int)cy * 2 + (int)nt_rng_bounded(&rng, 2u);
+            /* NOWALLSHEREPLEASE spacing: no existing Wall within 2 subcells (32px) */
+            for (ny = -2; ny <= 2 && !blocked_neighbor; ++ny) {
+                for (nx = -2; nx <= 2; ++nx) {
+                    if (nt_world_sub_is_wall(wt, sx + nx, sy + ny)) {
+                        blocked_neighbor = true;
+                        break;
+                    }
+                }
+            }
+            if (blocked_neighbor) continue;
+            {
+                size_t sidx = (size_t)sy * (size_t)wt->sub_width + (size_t)sx;
+                bool top_hi = false;
+                uint8_t frame = nt_roll_wall_frame(&rng, &top_hi);
+                uint8_t out_idx = nt_roll_wall_outindex(&rng);
+                wt->sub_kind[sidx] = NT_SUB_WALL;
+                wt->sub_meta[sidx] = (uint8_t)((frame & NT_SUB_META_FRAME_MASK) |
+                    ((out_idx << NT_SUB_META_OUT_SHIFT) & NT_SUB_META_OUT_MASK) |
+                    (top_hi ? NT_SUB_META_TOP_HI_BIT : 0u));
+                nt_world_tiles_refresh_bot_visible(wt, sx, sy);
+                nt_world_tiles_refresh_bot_visible(wt, sx, sy - 1);
+                ++placed;
+            }
+        }
+    }
+    return placed;
 }
 
 void nt_world_clamp_camera(const NtWorldTiles *wt,
@@ -388,11 +517,13 @@ bool nt_world_tiles_destroy_wall(NtWorldTiles *wt, int sx, int sy, uint32_t seed
             if (nx < 0 || ny < 0 || nx >= (int)wt->sub_width || ny >= (int)wt->sub_height) continue;
             nidx = (size_t)ny * (size_t)wt->sub_width + (size_t)nx;
             if (wt->sub_kind[nidx] == NT_SUB_EMPTY || wt->sub_kind[nidx] == NT_SUB_TOP_SMALL) {
-                uint8_t frame = nt_roll_tile_frame(&rng, 150u);
+                bool top_hi = false;
+                uint8_t frame = nt_roll_wall_frame(&rng, &top_hi);
                 uint8_t out_idx = nt_roll_wall_outindex(&rng);
                 wt->sub_kind[nidx] = NT_SUB_WALL;
                 wt->sub_meta[nidx] = (uint8_t)((frame & NT_SUB_META_FRAME_MASK) |
-                    ((out_idx << NT_SUB_META_OUT_SHIFT) & NT_SUB_META_OUT_MASK));
+                    ((out_idx << NT_SUB_META_OUT_SHIFT) & NT_SUB_META_OUT_MASK) |
+                    (top_hi ? NT_SUB_META_TOP_HI_BIT : 0u));
             }
         }
     }
@@ -452,6 +583,51 @@ unsigned nt_world_tiles_destroy_radius(NtWorldTiles *wt, uint8_t *tiles_32,
                             if (tiles_32[cidx] == NT_TILE_WALL) {
                                 tiles_32[cidx] = NT_TILE_FLOOR;
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return destroyed;
+}
+
+unsigned nt_world_tiles_portal_clear(NtWorldTiles *wt, uint8_t *tiles_32,
+    float world_x, float world_y, float half_extent, uint32_t seed) {
+    int sx0, sx1, sy0, sy1, sx, sy;
+    unsigned destroyed = 0u;
+    float min_x, max_x, min_y, max_y;
+    if (!wt || !wt->sub_kind || half_extent <= 0.0f) return 0u;
+    min_x = world_x - half_extent;
+    max_x = world_x + half_extent;
+    min_y = world_y - half_extent;
+    max_y = world_y + half_extent;
+    sx0 = (int)(min_x / 16.0f) - 1;
+    sx1 = (int)(max_x / 16.0f) + 1;
+    sy0 = (int)(min_y / 16.0f) - 1;
+    sy1 = (int)(max_y / 16.0f) + 1;
+    if (sx0 < 1) sx0 = 1;
+    if (sy0 < 1) sy0 = 1;
+    if (sx1 >= (int)wt->sub_width - 1) sx1 = (int)wt->sub_width - 2;
+    if (sy1 >= (int)wt->sub_height - 1) sy1 = (int)wt->sub_height - 2;
+
+    for (sy = sy0; sy <= sy1; ++sy) {
+        const float wy0 = (float)(sy * 16);
+        const float wy1 = wy0 + 16.0f;
+        if (wy1 <= min_y || wy0 >= max_y) continue;
+        for (sx = sx0; sx <= sx1; ++sx) {
+            const float wx0 = (float)(sx * 16);
+            const float wx1 = wx0 + 16.0f;
+            if (wx1 <= min_x || wx0 >= max_x) continue;
+            if (nt_world_tiles_destroy_wall(wt, sx, sy, seed + destroyed)) {
+                ++destroyed;
+                if (tiles_32) {
+                    int cx = sx / 2;
+                    int cy = sy / 2;
+                    if (cx >= 0 && cy >= 0 && cx < (int)wt->width && cy < (int)wt->height) {
+                        size_t cidx = (size_t)cy * (size_t)wt->width + (size_t)cx;
+                        if (tiles_32[cidx] == NT_TILE_WALL) {
+                            tiles_32[cidx] = NT_TILE_FLOOR;
                         }
                     }
                 }

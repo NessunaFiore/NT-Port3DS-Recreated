@@ -25,6 +25,8 @@ NtInputIntent nt_input_resolve(const NtRawInput *raw, float last_aim_degrees)
     out.move_x = x; out.move_y = y;
     out.fire_pressed = raw->fire_pressed; out.fire_held = raw->fire_held;
     out.pickup_pressed = raw->pickup_pressed;
+    out.active_skill_pressed = raw->active_skill_pressed;
+    out.active_skill_held = raw->active_skill_held;
     out.next_area = raw->next_area; out.next_subarea = raw->next_subarea;
     out.regenerate = raw->regenerate; out.cycle_weapon = raw->cycle_weapon;
     out.quit = raw->quit;
@@ -51,4 +53,24 @@ NtInputIntent nt_input_resolve(const NtRawInput *raw, float last_aim_degrees)
         out.aim_valid = true;
     }
     return out;
+}
+
+bool nt_input_select_pause_step(bool select_held, bool other_key_pressed,
+    bool *select_was_held, bool *select_combo_used)
+{
+    bool pause_triggered = false;
+    if (!select_was_held || !select_combo_used) return false;
+    if (select_held) {
+        if (!*select_was_held) {
+            *select_was_held = true;
+            *select_combo_used = other_key_pressed;
+        } else if (other_key_pressed) {
+            *select_combo_used = true;
+        }
+    } else if (*select_was_held) {
+        if (!*select_combo_used) pause_triggered = true;
+        *select_was_held = false;
+        *select_combo_used = false;
+    }
+    return pause_triggered;
 }

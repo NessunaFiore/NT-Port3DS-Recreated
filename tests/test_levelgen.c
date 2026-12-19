@@ -108,8 +108,10 @@ static void run_area(const NtAreaParams *area)
          * alcoves (24 cells, connected directly to the hall without gaps). */
         assert(a.floor_count == 400);
     } else if (area->area_id == 106 && area->subarea == area->max_subarea) {
-        /* Fixed HQ layout in FloorMaker.Create_0.gml. */
-        assert(a.floor_count == 100);
+        /* Fixed HQ 106-3 layout in FloorMaker/Create_0.gml:37-81: 10x10 arena (100) +
+         * 4 side alcoves (N 4x2, S 4x2, W 2x4, E 2x4 = 32) = 132 floors.
+         * (Corrected in Revisión 2 Etapa C; prior test checked 100 before alcoves existed.) */
+        assert(a.floor_count == 132);
     } else {
         /* `goal` is a stop threshold, not a guaranteed minimum: FloorMaker can
          * terminate its last branch before another pass (Step_0.gml:69-87).

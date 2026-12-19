@@ -18,10 +18,10 @@ const NtLanguageTextEntry nt_language_text[NT_TEXT_COUNT] = {
     { "Galeria de sprites", "Sprite gallery" },
     { "Partida debug", "Debug run" },
     { "PAUSA\nSELECT: Reanudar\nSTART: Menu", "PAUSED\nSELECT: Resume\nSTART: Menu" },
-    { "CONTROLES (NORMAL)\nPad/Cruceta: Mover\nTactil/C-Stick: Mira\nR: Disparar\nA: Agarrar\nB: Cambiar arma\nSELECT: Pausa\nSTART: Menu",
-      "CONTROLS (NORMAL)\nPad/D-Pad: Move\nTouch/C-Stick: Aim\nR: Fire\nA: Pickup\nB: Swap weapon\nSELECT: Pause\nSTART: Menu" },
-    { "CONTROLES (DEBUG)\nPad/Cruceta: Mover\nTactil/C-Stick: Mira\nA: Disparar  B: Agarrar\nY: Arma  X: Semilla\nR: Area  L: Subarea\nSEL: Pausa  SEL+Y: Estres\nSTART: Menu",
-      "CONTROLS (DEBUG)\nPad/D-Pad: Move\nTouch/C-Stick: Aim\nA: Fire  B: Pickup\nY: Weapon  X: Seed\nR: Area  L: Subarea\nSEL: Pause  SEL+Y: Stress\nSTART: Menu" }
+    { "CONTROLES (NORMAL)\nPad/Cruceta: Mover\nTactil/C-Stick: Mira\nR: Disparar  L/ZL: Hab.\nA: Agarrar  B: Arma\nSELECT: Pausa\nSTART: Menu",
+      "CONTROLS (NORMAL)\nPad/D-Pad: Move\nTouch/C-Stick: Aim\nR: Fire  L/ZL: Ability\nA: Pickup  B: Swap\nSELECT: Pause\nSTART: Menu" },
+    { "CONTROLES (DEBUG)\nPad/Cruceta: Mover\nTactil/C-Stick: Mira\nA: Disparar  L/ZL: Hab.\nB: Agarrar  Y: Cambiar\nR:+Arma  X: Semilla\nSEL+R/L:Area/Sub SEL+A:Nv\nSEL+X:Secreto SEL+IZ:-Mut\nSEL+DE:Ult SEL+AR:Rad\nSEL+AB:Tray SEL+Y:Estres\nSEL: Pausa  START: Menu",
+      "CONTROLS (DEBUG)\nPad/D-Pad: Move\nTouch/C-Stick: Aim\nA: Fire  L/ZL: Ability\nB: Pickup  Y: Swap\nR:+Wep  X: Seed\nSEL+R/L:Area/Sub SEL+A:Lv\nSEL+X:Secret SEL+LT:-Mut\nSEL+RT:Ult SEL+UP:Rad\nSEL+DN:Traj SEL+Y:Stress\nSEL: Pause  START: Menu" }
 };
 
 static const NtLanguageTextEntry nt_ammo_labels[5] = {

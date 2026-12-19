@@ -35,7 +35,8 @@ enum {
     NT_SUB_META_FRAME_MASK = 0x07u,   /* bits 0..2: Wall image_index (0..7) */
     NT_SUB_META_OUT_SHIFT = 3u,       /* bits 3..5: Wall outindex (0..7) */
     NT_SUB_META_OUT_MASK = 0x38u,
-    NT_SUB_META_BOT_VIS_BIT = 0x40u   /* bit 6: Wall visible (Floor/FloorExplo at y+16) */
+    NT_SUB_META_BOT_VIS_BIT = 0x40u,  /* bit 6: Wall visible (Floor/FloorExplo at y+16) */
+    NT_SUB_META_TOP_HI_BIT = 0x80u    /* bit 7: +8 tier for 12-frame WallTop (Wall/Create_0.gml:29) */
 };
 
 typedef struct NtWorldTiles {
@@ -91,10 +92,26 @@ bool nt_world_sub_is_walkable(const NtWorldTiles *wt, int sx, int sy);
 NtWallOutlineRect nt_world_wall_lrwh(const NtWorldTiles *wt, int sx, int sy);
 
 /*
- * Exact GML scrAreaGetBackroundColor (scripts/scrArea/scrArea.gml:103-123).
+ * Exact GML scrAreaGetBackroundColor (scripts/scrArea/scrArea.gml:60-89).
  * Outputs standard 8-bit RGB channels.
  */
 void nt_world_area_bg_color(int16_t area_id, uint8_t *out_r, uint8_t *out_g, uint8_t *out_b);
+
+/*
+ * Computes WallTop sprite frame index for a 16x16 Wall subcell, supporting
+ * 12-frame WallTop sprites (Labs 6, Vault 100, Cursed Caves 104) via
+ * NT_SUB_META_TOP_HI_BIT (Wall/Create_0.gml:25-30).
+ */
+unsigned nt_world_sub_top_frame(uint8_t sub_meta, unsigned top_count);
+
+/*
+ * Places GML small interior 16x16 Wall obstacles (scrPopProps.gml:11-32) with
+ * NOWALLSHEREPLEASE 1-cell spacing, plus HQ 106-3's 4 interior Wall pillars
+ * (FloorMaker/Create_0.gml:85-88). Refreshes NT_SUB_META_BOT_VIS_BIT.
+ */
+unsigned nt_world_tiles_add_small_walls(NtWorldTiles *wt,
+    const uint8_t *tiles_32, float start_x, float start_y,
+    uint8_t max_subarea, uint16_t loops, uint32_t seed);
 
 /*
  * Clamps camera top-left (cam_x, cam_y) to the level's Floor/Wall/TopSmall
@@ -121,6 +138,17 @@ bool nt_world_tiles_destroy_wall(NtWorldTiles *wt, int sx, int sy, uint32_t seed
  */
 unsigned nt_world_tiles_destroy_radius(NtWorldTiles *wt, uint8_t *tiles_32,
     float world_x, float world_y, float radius, uint32_t seed);
+
+/*
+ * Exact GML PortalClear (objects/GenCont/Destroy_0.gml:61-69,
+ * objects/PortalClear/Collision_Wall.gml:4, sprites/sprPortalClear/sprPortalClear.yy):
+ * Destroys every 16x16 NT_SUB_WALL whose AABB intersects the square
+ * [world_x - half_extent, world_x + half_extent) x [world_y - half_extent, world_y + half_extent)
+ * (default half_extent = 32.0f for 64x64 sprPortalClear), reusing nt_world_tiles_destroy_wall().
+ * Keeps outer 1-subcell border sealed so the void can never open.
+ */
+unsigned nt_world_tiles_portal_clear(NtWorldTiles *wt, uint8_t *tiles_32,
+    float world_x, float world_y, float half_extent, uint32_t seed);
 
 /*
  * Exact GML Player/Step_0.gml:587-605 floor friction:
