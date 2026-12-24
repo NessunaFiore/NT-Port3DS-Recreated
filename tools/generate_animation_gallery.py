@@ -8,7 +8,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 PORT_DIR = Path(__file__).resolve().parents[1]
-REPO = PORT_DIR.parent / "nt-recreated-public"
+REPO = PORT_DIR / "ref"
 OUT = PORT_DIR / "gfx/animation_gallery"
 SPRITES = REPO / "sprites"
 OBJECTS = REPO / "objects"

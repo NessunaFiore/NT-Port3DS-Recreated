@@ -76,16 +76,34 @@ static void test_cone_scaling_and_exclusions(void)
     pl = nt_game_player(&g_game);
     /* Enemy at ~55 deg above horizontal */
     assert(nt_game_spawn_enemy(&g_game, "Bandit", pl->x + 36.0f, pl->y - 52.0f, 3u));
-    /* At 10% (cone ~34 deg), enemy at 55 deg is outside cone -> not locked */
+    /* User request: the cone no longer excludes anyone; a target at the side or behind is followed
+       (the old test expected it NOT to lock at 10%). The nearest one wins. */
     nt_game_set_autoaim_percent(&g_game, 0u, 10u);
     inp.aim_valid = true; inp.aim_degrees = 0.0f;
     nt_game_step(&g_game, inp);
-    assert(g_game.players[0].autoaim_has_target == 0u);
+    assert(g_game.players[0].autoaim_has_target == 1u);
     /* At 100% (cone 180 deg), enemy is locked and aim shifts upward */
     nt_game_set_autoaim_percent(&g_game, 0u, 100u);
     nt_game_step(&g_game, inp);
     assert(g_game.players[0].autoaim_has_target == 1u);
     assert(g_game.aim_degrees > 20.0f && g_game.aim_degrees < 70.0f);
+    assert(nt_game_spawn_enemy(&g_game, "Bandit", pl->x - 30.0f, pl->y, 3u)); /* behind, nearer */
+    nt_game_step(&g_game, inp);
+    assert(g_game.players[0].autoaim_has_target == 1u && g_game.players[0].autoaim_target_x < pl->x);
+
+    /* At 100% a shot fired while walking goes straight at the target, not three quarters of the way there. */
+    {
+        float want, miss;
+        inp.move_y = 1.0f;
+        inp.aim_degrees = 270.0f;
+        nt_game_step(&g_game, inp);
+        want = atan2f(-(g_game.players[0].autoaim_target_y - pl->y),
+            g_game.players[0].autoaim_target_x - pl->x) * 180.0f / 3.14159265f;
+        miss = fabsf(fmodf(g_game.aim_degrees - want + 900.0f, 360.0f) - 180.0f);
+        assert(miss < 1.0f);
+        inp.move_y = 0.0f;
+        inp.aim_degrees = 0.0f;
+    }
 
     /* Exclusions: props, burrowed BigMaggot, hidden MeleeBandit NEVER targeted */
     nt_game_init(&g_game, 0xAA04u);

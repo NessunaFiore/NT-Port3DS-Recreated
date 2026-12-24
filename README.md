@@ -1,270 +1,231 @@
-﻿# NT-Port3DS-Recreated (Nuclear Throne - Nintendo 3DS)
+﻿# NuclearThrone-3DS-Port-Recreated (Nuclear Throne - Nintendo 3DS)
 
 ![Nintendo 3DS](https://img.shields.io/badge/Platform-Nintendo_3DS_(Old_%26_New)-red)
 ![C99](https://img.shields.io/badge/Language-C99-blue?logo=c)
 ![devkitARM](https://img.shields.io/badge/Toolchain-devkitARM_%2F_libctru-orange)
-![Citro2D](https://img.shields.io/badge/Graphics-Citro2D_%2F_Citro3D-purple)
 ![License](https://img.shields.io/badge/License-GPL--3.0-green)
 [![Upstream Base](https://img.shields.io/badge/Based_on-nt--recreated--public-blue?logo=github)](https://github.com/toarch7/nt-recreated-public)
 
 **[English](#english) | [Español](#español)**
 
+A fan-made C99 port of **Nuclear Throne** (by [Vlambeer](https://vlambeer.com/)) for the Old and New Nintendo 3DS.
+
+Un port hecho por fans, en C99, de **Nuclear Throne** (de [Vlambeer](https://vlambeer.com/)) para Old y New Nintendo 3DS.
+
+---
+
+## Download / Descarga
+
+
+<p align="center">
+  <img src="docs/screenshots/qr-cia.png" alt="QR: latest CIA" width="260">
+</p>
+
+**Install with FBI:** *Remote Install → Scan QR Code*, and point the console camera at the code. It always
+
+
+**Instalar con FBI:** *Remote Install → Scan QR Code* y apunta la cámara de la consola al código. 
+
+Direct links / Enlaces directos: [CIA](https://github.com/NessunaFiore/NuclearThrone-3DS-Port-Recreated/releases/latest/download/nt3ds_runtime.cia) · [3DSX](https://github.com/NessunaFiore/NuclearThrone-3DS-Port-Recreated/releases/latest/download/nt3ds_runtime.3dsx)
+
+---
+
+## Special thanks / Agradecimiento especial
+
+> **Most of the work behind this port comes from toncho_ (`toarch7`) and his repository
+> [Nuclear Throne Mobile (`nt-recreated-public`)](https://github.com/toarch7/nt-recreated-public):** the rebuilt
+> game code, the data and the asset extractor this project relies on. Without it this port would not exist.
+> Thank you!
+>
+> **La mayor parte del trabajo de este port sale de toncho_ (`toarch7`) y de su repositorio
+> [Nuclear Throne Mobile (`nt-recreated-public`)](https://github.com/toarch7/nt-recreated-public):** el código
+> reconstruido del juego, los datos y el extractor de recursos en los que se apoya este proyecto. Sin él este port
+> no existiría. ¡Gracias!
+
+---
+
+## Screenshots / Capturas
+
+Taken in the Azahar emulator / Tomadas en el emulador Azahar.
+
+| Main menu / Menú principal | Mode select / Selector de modo | Character select / Personajes |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/main-menu.png" alt="Main menu" width="300"> | <img src="docs/screenshots/mode-select.png" alt="Mode select" width="300"> | <img src="docs/screenshots/character-select.png" alt="Character select" width="300"> |
+
+| Desert / Desierto | Frozen City / Ciudad helada |
+|:---:|:---:|
+| <img src="docs/screenshots/desert.png" alt="Desert" width="300"> | <img src="docs/screenshots/frozen-city.png" alt="Frozen City" width="300"> |
+
+| Co-op (2 players / 2 jugadores) |
+|:---:|
+| <img src="docs/screenshots/coop.png" alt="Co-op, one console per player" width="612"> |
+
+| Achievements / Logros | Daily ranking / Ranking diario |
+|:---:|:---:|
+| <img src="docs/screenshots/achievements.png" alt="Achievements" width="300"> | <img src="docs/screenshots/ranking.png" alt="Daily ranking" width="300"> |
+
 ---
 
 ## English
 
-**NT-Port3DS-Recreated** is an Open Source C99 port of **Nuclear Throne** (original game by [Vlambeer](https://vlambeer.com/)) targeting the **Old & New Nintendo 3DS** hardware (`ARM11 268 MHz`, `30 FPS` logic simulation, `400x240` top screen and `320x240` bottom touchscreen).
+The game logic is rewritten in portable C99, using the GML of **toncho_'s** open-source rebuild
+[Nuclear Throne Mobile (`nt-recreated-public`)](https://github.com/toarch7/nt-recreated-public) as its reference.
+It runs at 30 logic ticks per second on the Old 3DS, using both screens.
 
-*📌 This project is built using the GML source code and logic from **toncho_'s** open-source rebuild [Nuclear Throne Mobile (`nt-recreated-public`)](https://github.com/toarch7/nt-recreated-public) as its 1:1 reference foundation.*
-
-> [!WARNING]
-> **Raw `.png` sprite sheets and original audio from Nuclear Throne are not included in this repository.** Precompiled `.t3x` area atlases, `.t3s` descriptors, and the `.3dsx` binary are included for convenience; to regenerate atlases from scratch, extract raw `.png` sprites from your own legal copy of Nuclear Throne (Update 100+) using the upstream `nt-recreated-public` scripts.
-
----
+> [!IMPORTANT]
+> **No images or sounds from the game are included in the source code on this repo.** You extract them from your own copy (see Installation).
 
 ### Features
 
-* **Portable C99 Simulation Core (30 Ticks/sec):**
-  * Static memory architecture (`NtPool`, `NtRing`, `NtSpawnQueue`) with zero per-frame heap allocations, engineered for Old 3DS memory and CPU budgets (`<= 20 ms` avg / `<= 28 ms` max).
-  * 10 automated host test suites (including a headless smoke test) and a static `snprintf` format guard (`check_hud_formats.js`).
-* **1:1 GML Level Generation & World Progression:**
-  * Procedural generation across all main and secret areas (Desert, Sewers, Scrapyards, Crystal Caves, Frozen City, Labs, Palace, Vault, Oasis, Pizza Sewers, Y.V.'s Mansion, Cursed Caves, Jungle, IDPD HQ, Y.V.'s Crib), including fixed layouts for Palace 7-3 and Crib.
-  * Faithful Pre-Loop (`L0`) and Loop (`L1+`) difficulty scaling, enemy spawn tables, loop clusters, and portal absorption/terrain destruction sequence.
-* **All Non-Boss Enemies & Combat Props:**
-  * Full non-boss enemy roster from all areas and loops with GML-derived AI, weapons, projectiles, explosions, ambushes (`MeleeFake`, `JungleAssassinHide`, `BecomeTurret`), shields, teleportation, IDPD faction rules, and animated corpses.
-  * Destructible props (`Barrel`, `GoldBarrel`, `ToxicBarrel`, `SnowMan`, `WaterMine`, `RadChest`, `RadMaggotChest`).
-* **7 Playable Weapons & Faithful Melee Rules:**
-  * Revolver, Machinegun, Shotgun, Crossbow (with aim line), Grenade Launcher (wall bounce & terrain-destroying explosions), Plasma/Energy weapon, and Shovel (3-slash fan).
-  * GML-accurate melee interactions: reflects deflectable projectiles keeping their original sprite, bats grenades & thrown cars, destroys energy/green/guardian projectiles, and detonates rockets.
-* **Chests & Mimics:**
-  * `WeaponChest`, `BigWeaponChest`, `CursedBigChest`, `GiantWeaponChest`, `AmmoChest`, `AmmoChestMystery`, `HealthChest`, fixed Palace 7-3 chests, plus `Mimic`, `WepMimic`, and `SuperMimic` with disguise/tell animations.
-* **Character Select & Game Modes:**
-  * **Start Game (Normal Run):** Standard run with remapped gameplay controls and debug shortcuts disabled.
-  * **Debug Run:** Full run with invulnerability, infinite ammo, and area/subarea/seed/stress shortcuts enabled.
-  * **Enemy Debug Map:** Closed testing cell with an immortal dummy to inspect every enemy and weapon.
-  * **Sprite Gallery:** Interactive viewer for enemy and playable character animations (`L`/`R` to switch sections).
-  * **12 Playable Characters** selectable with full sprite sets and GML portraits/info (character abilities are not implemented yet).
-* **Dual-Screen HUD & Extended Controller Support:**
-  * Bottom-screen HP bar, live 5-type ammo icons, `L0`/`L1+` stage info, FPS/CPU/GPU metrics, and a right-side controls guide.
-  * Full **Touchscreen**, **Old 3DS Circle Pad Pro**, and **New 3DS C-Stick** aiming support (`irrstInit` / `hidCstickRead`), plus `SELECT` pause.
-  * Built-in **Spanish / English** UI localization.
+* **The full run:** main and secret areas, loops, bosses, enemies, weapons, mutations, ultras and crowns.
+* **Playable characters** with their passive and active abilities, chosen at the campfire.
+* **Co-op for two players**, one console each:
+  * **Local:** console to console, with no router or internet.
+  * **Online:** through a relay server, with a room list.
+* **Daily and weekly runs** with online leaderboards.
+* **44 achievements**, unlockables and saved progress.
+* **Music and sound effects.**
+* **Controls:** touchscreen aiming, New 3DS C-Stick, Circle Pad Pro, adjustable auto aim and remappable buttons.
+* **Languages:** English, Spanish, French, Italian, Portuguese and Russian (some texts only in English or Spanish).
 
----
+**Online data:** co-op and the leaderboards send your console user name and the data of the run or match,
+nothing else.
 
-### Controls
+### Default controls
 
-#### Normal Run (`Start game`)
-* **Circle Pad / D-Pad:** Move
-* **Touchscreen / Circle Pad Pro / New 3DS C-Stick:** Aim
-* **R:** Fire
-* **A:** Pick up / Confirm (also restarts on Game Over)
-* **B:** Swap weapon
-* **SELECT:** Pause / Resume
-* **START:** Return to menu
+| Button | Action |
+|---|---|
+| Circle Pad / D-Pad | Move |
+| Touchscreen / C-Stick / Circle Pad Pro | Aim |
+| R or ZR | Fire |
+| L or ZL | Active ability |
+| A | Pick up / Confirm |
+| B | Swap weapon |
+| SELECT | Pause |
 
-#### Debug Run (`Debug run` — Invulnerable & Infinite Ammo)
-* **Circle Pad / D-Pad:** Move
-* **Touchscreen / Circle Pad Pro / New 3DS C-Stick:** Aim
-* **A:** Fire | **B:** Pick up | **Y:** Swap weapon
-* **R:** Next area | **L:** Next subarea | **X:** New seed
-* **SELECT:** Pause / Resume | **SELECT + Y:** Stress spawn
-* **START:** Return to menu
+With a Circle Pad Pro, assign ZR in *Settings → Controls*.
 
----
+### Installation and build
 
-### Tech Stack & Architecture
+Everything works from this folder. You need [devkitPro](https://devkitpro.org/) (3DS development), Node.js 20+,
+Python 3 with Pillow (`pip install pillow`), ffmpeg and gcc in `PATH`, and your own legal copy of Nuclear Throne.
 
-* **Core Engine:** Portable C99 (`include/`, `source/`, `data/`) with zero `libctru` dependencies so every gameplay system can be unit-tested natively on PC.
-* **3DS Platform Layer:** Thin hardware shell in `source/platform/` using **devkitARM**, **libctru**, **Citro3D**, and **Citro2D** (`GPU_NEAREST` rendering, `lz11`-compressed `.t3x` area atlases).
-* **Data & Asset Pipeline:** Node.js (`tools/generate_*.js`) and Python + Pillow (`tools/prepare_area_assets.py`) scripts that extract constants, spawn tables, masks, and sprite atlases directly from `../nt-recreated-public/`.
+v99 extracts more accurately, but some files only exist in the latest version, so extract twice. In Steam the
+version is chosen in: right click the game → *Properties → Betas*.
 
----
-
-### Installation & Build Setup
-
-#### Prerequisites
-* [devkitPro](https://devkitpro.org/) with `devkitARM`, `libctru`, `citro2d`, `citro3d`, and `tex3ds`.
-* **GCC / Clang** (for PC host tests, e.g. MSYS2 UCRT64 on Windows).
-* **Node.js 20+** and **Python 3** with **Pillow** (`pip install pillow`).
-* Your own legal copy of **Nuclear Throne (Update 100+)**.
-
-#### Workspace Layout & Asset Extraction
-1. Create a parent directory (e.g. `NT_3DS/`) and place both repositories side by side:
-   ```text
-   NT_3DS/
-   ├── nt-recreated-public/     # toncho_'s upstream GML repo (with extracted sprites)
-   └── Port 3DS de NT/          # this repository (NT-Port3DS-Recreated)
-   ```
-2. Clone `nt-recreated-public` and extract the game assets from your own copy of Nuclear Throne following [toncho_'s extraction instructions](https://github.com/toarch7/nt-recreated-public#resource-extraction):
+1. Choose **`win7_temp_branch`** (v99r2b18), wait for the update, then run:
    ```bash
-   git clone https://github.com/toarch7/nt-recreated-public.git
-   cd nt-recreated-public/node-scripts
-   npm ci
-   npm run regen
+   extract.bat
    ```
-3. Clone this repository alongside `nt-recreated-public`:
+2. Choose the **default public version**, wait for the update, then run:
    ```bash
-   git clone https://github.com/NessunaFiore/NT-Port3DS-Recreated.git "Port 3DS de NT"
-   cd "Port 3DS de NT"
+   extract.bat --only-missing
    ```
-4. Run host tests and compile the 3DS `.3dsx` (this automatically packs the 18 `.t3x` atlases into `romfs/gfx/`):
+3. Build:
    ```bash
-   make test
-   node tools/check_hud_formats.js
-   make all PYTHON=python NODE=node
+   make all
    ```
-5. Copy `nt3ds_runtime.3dsx` to your 3DS SD card (`/3ds/`) or launch it in **Azahar / Citra**.
 
----
+If Steam is not found automatically, add `--game-path "C:\...\Nuclear Throne"`. A final report of missing
+assets is normal. Do not use `--force`. Delete `nt3ds_runtime.3dsx` before `make all` if you extract again.
 
-### Known Limitations & Out of Scope (Current Milestone)
+**CIA (optional):** put `makerom` and `bannertool` in `tools/cia/`, add your own `meta/banner.wav`
+(3 seconds or less) and run `tools/make_cia.ps1`.
 
-* **Not yet implemented:** Bosses, active/passive character abilities, mutations, XP/rad leveling, audio/SFX/music, and full secret-area portal entry mechanics.
-* **RNG:** The portable C xorshift RNG is deterministic per seed but does not reproduce GameMaker's internal RNG sequence.
-* **No raw PNG sprite sheets bundled:** Raw `.png` frames (`gfx/nt3ds_area_sprites/`) are gitignored; compiled `.t3x` atlases (`romfs/gfx/`), `.t3s` descriptors (`gfx/`), and the `.3dsx` binary are included so you can test or build right away, and `make all` can regenerate them locally from `../nt-recreated-public/sprites/`.
+### Known limitations
 
----
-
-### Disclaimer
-
-NT-Port3DS-Recreated is a fan-made, non-commercial Open Source port created for **educational and preservation purposes**.
-* **Nuclear Throne** and all its original art, characters, and design belong to **Vlambeer**.
-* No copyrighted assets from Nuclear Throne are distributed in this repository. You must own a legal copy of the game to extract assets and compile the project.
-
----
-
-### Acknowledgements & Credits
-
-* **Vlambeer:** Creators of the original **Nuclear Throne**.
-* **toncho_ (`toarch7`):** Creator of [Nuclear Throne Mobile (`nt-recreated-public`)](https://github.com/toarch7/nt-recreated-public) ([itch.io](https://toncho.itch.io/nuclear-throne-mobile/)), whose open-source GML rebuild serves as the direct foundation and 1:1 reference for this Nintendo 3DS port.
-* **devkitPro & libctru / Citro2D / Citro3D teams:** For the Nintendo 3DS homebrew toolchain and graphics libraries.
+* A few sprites and two voice lines are not produced by the extraction. The crown on the progress bar and the
+  achievements button show a pink placeholder.
+* Circle Pad Pro support has only been tested in an emulator.
+* If the two consoles of a co-op game drift apart, the game resynchronises by restarting the current level.
+* Random numbers are deterministic per seed but do not reproduce GameMaker's sequence.
 
 ---
 
 ## Español
 
-**NT-Port3DS-Recreated** es un port Open Source en **C99** de **Nuclear Throne** (juego original de [Vlambeer](https://vlambeer.com/)) diseñado para **Old y New Nintendo 3DS** (`ARM11 268 MHz`, simulación lógica a `30 FPS`, pantalla superior `400x240` y pantalla inferior táctil `320x240`).
+La lógica del juego está reescrita en C99 portable, tomando como referencia el GML de la reconstrucción de código
+abierto de **toncho_**, [Nuclear Throne Mobile (`nt-recreated-public`)](https://github.com/toarch7/nt-recreated-public).
+Corre a 30 ciclos de lógica por segundo en Old 3DS y usa las dos pantallas.
 
-*📌 Este proyecto toma como base y referencia 1:1 el código fuente GML de la reconstrucción Open Source de **toncho_**: [Nuclear Throne Mobile (`nt-recreated-public`)](https://github.com/toarch7/nt-recreated-public).*
-
-> [!WARNING]
-> **Este repositorio no incluye sprite sheets `.png` crudos ni audio original de Nuclear Throne.** Se incluyen los atlas compilados `.t3x`, descriptores `.t3s` y el binario `.3dsx` como base lista para probar/compilar; para regenerar los atlas desde cero, debes extraer los `.png` desde tu propia copia legal de Nuclear Throne (Update 100+) usando los scripts de `nt-recreated-public`.
-
----
+> [!IMPORTANT]
+> **No se incluyen imágenes ni sonidos del juego dentro del codigo del repositorio.** Se extraen de tu propia copia (ver Instalación).
 
 ### Características
 
-* **Núcleo portable en C99 (30 ticks/seg):**
-  * Arquitectura de memoria estática (`NtPool`, `NtRing`, `NtSpawnQueue`) sin asignaciones dinámicas por frame, pensada para las limitaciones de memoria y CPU de Old 3DS (`<= 20 ms` promedio / `<= 28 ms` máximo).
-  * 10 suites de pruebas automáticas en PC (incluido smoke test headless) y verificador estático de formatos `snprintf` (`check_hud_formats.js`).
-* **Generación de niveles y progresión fieles al GML:**
-  * Generación procedural de todas las zonas principales y secretas (Desert, Sewers, Scrapyards, Crystal Caves, Frozen City, Labs, Palace, Vault, Oasis, Pizza Sewers, Y.V.'s Mansion, Cursed Caves, Jungle, IDPD HQ, Y.V.'s Crib), incluyendo estructuras fijas de Palace 7-3 y Crib.
-  * Escalado fiel de Pre-Loop (`L0`) y Loop (`L1+`), tablas de spawn por zona, clústeres de loop y secuencia completa del portal (destrucción de terreno, arrastre de loot y absorción).
-* **Todos los enemigos no-jefe y props de combate:**
-  * Plantilla completa de enemigos no-jefe de todas las zonas y loops con IA, armas, proyectiles, explosiones, emboscadas (`MeleeFake`, `JungleAssassinHide`, `BecomeTurret`), escudos, teletransporte, reglas de facción IDPD y cadáveres animados fieles al GML.
-  * Props destructibles (`Barrel`, `GoldBarrel`, `ToxicBarrel`, `SnowMan`, `WaterMine`, `RadChest`, `RadMaggotChest`).
-* **7 armas jugables y reglas melee fieles al GML:**
-  * Revolver, Machinegun, Shotgun, Crossbow (con línea de puntería), Grenade Launcher (rebote y explosiones que destruyen terreno), arma de energía (Plasma) y Shovel (abanico de 3 slashes).
-  * Interacciones melee 1:1: refleja proyectiles reflejables conservando su sprite original, batea granadas y autos arrojados, destruye proyectiles verdes/de energía/de Guardian y detona misiles.
-* **Cofres y Mimics:**
-  * `WeaponChest`, `BigWeaponChest`, `CursedBigChest`, `GiantWeaponChest`, `AmmoChest`, `AmmoChestMystery`, `HealthChest`, cofres fijos en Palace 7-3, además de `Mimic`, `WepMimic` y `SuperMimic` con sus animaciones de disfraz y delación.
-* **Selector de personajes y modos de juego:**
-  * **Iniciar partida (Normal Run):** Partida estándar con controles remapeados y sin atajos de debug.
-  * **Partida debug (Debug Run):** Partida completa con invulnerabilidad, munición infinita y atajos de cambio de área/subárea/semilla y modo estrés.
-  * **Mapa de enemigos:** Celda cerrada con muñeco inmortal para probar cada enemigo y arma.
-  * **Galería de sprites:** Visor interactivo de animaciones de enemigos y personajes jugables (`L`/`R` cambia de sección).
-  * **12 personajes jugables** seleccionables con sus sprites completos y retratos/textos del GML (habilidades aún no implementadas).
-* **HUD en doble pantalla y soporte extendido de controles:**
-  * Barra de vida en pantalla inferior, iconos dinámicos de los 5 tipos de munición, indicador `L0`/`L1+`, métricas FPS/CPU/GPU y guía de controles en el lado derecho.
-  * Apuntado con **pantalla táctil**, **Circle Pad Pro (Old 3DS)** y **C-Stick (New 3DS)** (`irrstInit` / `hidCstickRead`), además de pausa con `SELECT`.
-  * Interfaz localizada en **Español / Inglés**.
+* **La partida completa:** zonas principales y secretas, loops, jefes, enemigos, armas, mutaciones, ultras y coronas.
+* **Personajes jugables** con sus habilidades pasivas y activas, elegidos en la fogata.
+* **Cooperativo para dos jugadores**, cada uno en su consola:
+  * **Local:** de consola a consola, sin router ni internet.
+  * **En línea:** a través de un servidor de relevo, con lista de salas.
+* **Partidas diarias y semanales** con clasificaciones en línea.
+* **44 logros**, desbloqueos y progreso guardado.
+* **Música y efectos de sonido.**
+* **Controles:** apuntado táctil, C-Stick de New 3DS, Circle Pad Pro, auto apuntado ajustable y botones configurables.
+* **Idiomas:** español, inglés, francés, italiano, portugués y ruso (algunos textos solo en inglés o español).
 
----
+**Datos en línea:** el cooperativo y las clasificaciones envían el nombre de usuario de tu consola y los datos de
+la partida, nada más.
 
-### Controles
+### Controles por defecto
 
-#### Partida Normal (`Iniciar partida`)
-* **Circle Pad / Cruceta:** Mover
-* **Pantalla táctil / Circle Pad Pro / C-Stick (New 3DS):** Mover la mira
-* **R:** Disparar
-* **A:** Agarrar / Confirmar (también reinicia en Game Over)
-* **B:** Cambiar de arma
-* **SELECT:** Pausa / Reanudar
-* **START:** Volver al menú
+| Botón | Acción |
+|---|---|
+| Circle Pad / Cruceta | Mover |
+| Pantalla táctil / C-Stick / Circle Pad Pro | Apuntar |
+| R o ZR | Disparar |
+| L o ZL | Habilidad activa |
+| A | Recoger / Confirmar |
+| B | Cambiar de arma |
+| SELECT | Pausa |
 
-#### Partida Debug (`Partida debug` — Invulnerable y Munición Infinita)
-* **Circle Pad / Cruceta:** Mover
-* **Pantalla táctil / Circle Pad Pro / C-Stick (New 3DS):** Mover la mira
-* **A:** Disparar | **B:** Agarrar | **Y:** Cambiar de arma
-* **R:** Siguiente área | **L:** Siguiente subárea | **X:** Nueva semilla
-* **SELECT:** Pausa / Reanudar | **SELECT + Y:** Modo estrés
-* **START:** Volver al menú
+Con Circle Pad Pro, asigna ZR en *Ajustes → Controles*.
 
----
+### Instalación y compilación
 
-### Arquitectura y Tecnologías
+Todo funciona desde esta carpeta. Necesitas [devkitPro](https://devkitpro.org/) (desarrollo 3DS), Node.js 20+,
+Python 3 con Pillow (`pip install pillow`), ffmpeg y gcc en el `PATH`, y tu propia copia legal de Nuclear Throne.
 
-* **Núcleo del motor:** C99 portable (`include/`, `source/`, `data/`) sin dependencias de `libctru`, permitiendo probar toda la lógica de forma nativa en PC.
-* **Capa de plataforma 3DS:** Capa fina de hardware en `source/platform/` con **devkitARM**, **libctru**, **Citro3D** y **Citro2D** (filtrado `GPU_NEAREST` y atlas `.t3x` comprimidos con `lz11`).
-* **Pipeline de datos y assets:** Scripts en Node.js (`tools/generate_*.js`) y Python + Pillow (`tools/prepare_area_assets.py`) que extraen constantes, tablas de spawn, máscaras y atlas directamente desde `../nt-recreated-public/`.
+La v99 extrae con más precisión, pero algunos archivos solo existen en la última versión, así que se extrae dos
+veces. En Steam la versión se elige en: clic derecho en el juego → *Propiedades → Betas*.
 
----
-
-### Instalación y Compilación
-
-#### Requisitos Previos
-* [devkitPro](https://devkitpro.org/) con `devkitARM`, `libctru`, `citro2d`, `citro3d` y `tex3ds`.
-* **GCC / Clang** (para pruebas en PC, p. ej. MSYS2 UCRT64 en Windows).
-* **Node.js 20+** y **Python 3** con **Pillow** (`pip install pillow`).
-* Una copia legal de **Nuclear Throne (Update 100+)**.
-
-#### Estructura de Carpetas y Extracción de Assets
-1. Crea una carpeta contenedora (p. ej. `NT_3DS/`) y coloca ambos repositorios al mismo nivel:
-   ```text
-   NT_3DS/
-   ├── nt-recreated-public/     # Repo GML original de toncho_ (con sprites extraídos)
-   └── Port 3DS de NT/          # Este repositorio (NT-Port3DS-Recreated)
-   ```
-2. Clona `nt-recreated-public` y extrae los assets desde tu copia de Nuclear Throne siguiendo las [instrucciones de toncho_](https://github.com/toarch7/nt-recreated-public#resource-extraction):
+1. Elige **`win7_temp_branch`** (v99r2b18), espera la actualización y ejecuta:
    ```bash
-   git clone https://github.com/toarch7/nt-recreated-public.git
-   cd nt-recreated-public/node-scripts
-   npm ci
-   npm run regen
+   extract.bat
    ```
-3. Clona este repositorio junto a `nt-recreated-public`:
+2. Elige la **versión pública predeterminada**, espera la actualización y ejecuta:
    ```bash
-   git clone https://github.com/NessunaFiore/NT-Port3DS-Recreated.git "Port 3DS de NT"
-   cd "Port 3DS de NT"
+   extract.bat --only-missing
    ```
-4. Ejecuta las pruebas en PC y compila el `.3dsx` (esto genera automáticamente los 18 atlas `.t3x` en `romfs/gfx/`):
+3. Compila:
    ```bash
-   make test
-   node tools/check_hud_formats.js
-   make all PYTHON=python NODE=node
+   make all
    ```
-5. Copia `nt3ds_runtime.3dsx` a la tarjeta SD de tu 3DS (`/3ds/`) o pruébalo en **Azahar / Citra**.
+
+Si no encuentra Steam, añade `--game-path "C:\...\Nuclear Throne"`. Es normal que al final liste recursos que
+faltan. No uses `--force`. Si vuelves a extraer, borra `nt3ds_runtime.3dsx` antes de `make all`.
+
+**CIA (opcional):** pon `makerom` y `bannertool` en `tools/cia/`, añade tu propio `meta/banner.wav` (3 segundos o
+menos) y ejecuta `tools/make_cia.ps1`.
+
+### Limitaciones conocidas
+
+* La extracción no produce algunos sprites ni dos voces. La corona de la barra de progreso y el botón de logros
+  muestran un cuadro rosa.
+* El soporte de Circle Pad Pro solo se ha probado en emulador.
+* Si las dos consolas de una partida cooperativa se desincronizan, el juego se resincroniza reiniciando el nivel.
+* Los números aleatorios son deterministas por semilla, pero no replican la secuencia de GameMaker.
 
 ---
 
-### Limitaciones Conocidas (Hito Actual)
+## Credits and disclaimer / Créditos y aviso
 
-* **Pendiente para próximos hitos:** Jefes, habilidades activas/pasivas de personajes, mutaciones, sistema de XP/rads, audio/música y entradas completas a zonas secretas.
-* **RNG:** El generador xorshift en C es determinista por semilla, pero no replica la secuencia interna de GameMaker.
-* **Sin sprite sheets `.png` crudos:** Los `.png` crudos (`gfx/nt3ds_area_sprites/`) están excluidos en `.gitignore`; los atlas compilados `.t3x` (`romfs/gfx/`), descriptores `.t3s` (`gfx/`) y el binario `.3dsx` sí están incluidos como base, y pueden regenerarse localmente desde `../nt-recreated-public/sprites/`.
+* **Vlambeer:** creators of the original **Nuclear Throne**, owners of its art, characters and design.
+  Creadores del juego original y dueños de su arte, personajes y diseño.
+* **toncho_ (`toarch7`):** [Nuclear Throne Mobile](https://github.com/toarch7/nt-recreated-public)
+  ([itch.io](https://toncho.itch.io/nuclear-throne-mobile/)), the base and reference of this port.
+  La base y referencia de este port.
+* **devkitPro, libctru, Citro2D and Citro3D:** toolchain and graphics libraries / herramientas y librerías gráficas.
 
----
-
-### Descargo de Responsabilidad
-
-NT-Port3DS-Recreated es un port Open Source hecho por fans, sin fines de lucro, con **propósitos educativos y de preservación**.
-* **Nuclear Throne** y todo su arte, personajes y diseño original pertenecen a **Vlambeer**.
-* Este repositorio no distribuye material con derechos de autor de Nuclear Throne. Es necesario poseer una copia legal del juego para extraer los recursos y compilar el proyecto.
-
----
-
-### Agradecimientos y Créditos
-
-* **Vlambeer:** Creadores del **Nuclear Throne** original.
-* **toncho_ (`toarch7`):** Creador de [Nuclear Throne Mobile (`nt-recreated-public`)](https://github.com/toarch7/nt-recreated-public) ([itch.io](https://toncho.itch.io/nuclear-throne-mobile/)), cuya reconstrucción Open Source en GML constituye la base directa y referencia 1:1 de este port para Nintendo 3DS.
-* **Equipos de devkitPro, libctru, Citro2D y Citro3D:** Por el toolchain homebrew y las librerías gráficas para Nintendo 3DS.
+Fan-made, non-commercial port for educational and preservation purposes. You must own a legal copy of the game.
+Port hecho por fans, sin fines de lucro, con fines educativos y de preservación. Necesitas una copia legal del juego.

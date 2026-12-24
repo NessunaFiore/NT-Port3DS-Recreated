@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 PORT_DIR = Path(__file__).resolve().parents[1]
-REPO = PORT_DIR.parent / "nt-recreated-public"
+REPO = PORT_DIR / "ref"
 SPRITES = REPO / "sprites"
 OUT_H = PORT_DIR / "data/nt_portal_data.h"
 OUT_C = PORT_DIR / "data/nt_portal_data.c"
@@ -113,7 +113,7 @@ PORTALS = [
     {
         "enum": "NT_PORTAL_IDPD_SPAWN",
         "name": "IDPDSpawn",
-        "spr_spawn": "sprIDPDPortalCharge",
+        "spr_spawn": "sprIDPDPortalStart",
         "spr_idle": "sprIDPDPortalCharge",
         "spr_disappear": "sprIDPDPortalClose",
         "anim_speed": 0.4,

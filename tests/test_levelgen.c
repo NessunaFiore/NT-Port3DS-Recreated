@@ -34,7 +34,7 @@ static void write_seed_statistics(void)
         unsigned min_count = UINT_MAX, max_count = 0, sum = 0;
         unsigned seed;
         for (seed = 1; seed <= 200; ++seed) {
-            NtLevelGenConfig config = { W, H, area->area_id, area->subarea, 0, seed };
+            NtLevelGenConfig config = { W, H, area->area_id, area->subarea, 0, seed, 0u };
             NtLevelGenResult result;
             assert(nt_levelgen_generate(&config, tiles_a.data, N,
                 flags_a.data, N, makers.data, MAKER_CAPACITY, &result));
@@ -52,7 +52,7 @@ static void write_seed_statistics(void)
 
 static void run_area(const NtAreaParams *area)
 {
-    NtLevelGenConfig config = { W, H, area->area_id, area->subarea, 0, 1 };
+    NtLevelGenConfig config = { W, H, area->area_id, area->subarea, 0, 1, 0u };
     NtLevelGenResult a, b;
     size_t i;
     tiles_a.before = tiles_a.after = 0xA5;
@@ -122,9 +122,43 @@ static void run_area(const NtAreaParams *area)
     assert(flags_a.data[(size_t)a.exit_y * W + a.exit_x] & NT_CANDIDATE_EXIT);
 }
 
+/* Revision 2: GenCont/Step_0.gml safespawn, FloorMaker/Create_0.gml:3 styleb (1/12)
+   and the chest makers of scrMakeFloor.gml. */
+static void test_revision2_generation_rules(void)
+{
+    unsigned seed, styleb = 0u, floors = 0u, weapon = 0u, ammo = 0u;
+    for (seed = 1u; seed <= 40u; ++seed) {
+        NtLevelGenConfig cfg = { W, H, 1, 1, 0, 0u, 0u };
+        NtLevelGenResult res;
+        unsigned near_floors = 0u;
+        size_t i;
+        int dx, dy;
+        cfg.seed = seed * 7919u;
+        assert(nt_levelgen_generate(&cfg, tiles_a.data, N, flags_a.data, N,
+            makers.data, MAKER_CAPACITY, &res));
+        for (dy = -2; dy <= 2; ++dy) for (dx = -2; dx <= 2; ++dx) {
+            const int ex = (dx < 0 ? -dx : dx) * 32 - 16, ey = (dy < 0 ? -dy : dy) * 32 - 16;
+            const int cx = ex > 0 ? ex : 0, cy = ey > 0 ? ey : 0;
+            if (tiles_a.data[(size_t)((int)res.start_y + dy) * W + (size_t)((int)res.start_x + dx)] ==
+                    NT_TILE_FLOOR && cx * cx + cy * cy <= 64 * 64) ++near_floors;
+        }
+        assert(near_floors < 5u);
+        for (i = 0; i < N; ++i) {
+            if (tiles_a.data[i] != NT_TILE_FLOOR) continue;
+            ++floors;
+            if (flags_a.data[i] & NT_CANDIDATE_STYLEB) ++styleb;
+            if (flags_a.data[i] & NT_CANDIDATE_MARK_WEAPON) ++weapon;
+            if (flags_a.data[i] & NT_CANDIDATE_MARK_AMMO) ++ammo;
+        }
+    }
+    assert(styleb * 100u < floors * 17u); /* about 8%, never the old 17% */
+    assert(weapon > 0u && ammo > 0u && weapon + ammo < floors / 4u);
+}
+
 int main(void)
 {
-    NtLevelGenConfig invalid = { W, H, -1, 1, 0, 1 };
+    test_revision2_generation_rules();
+    NtLevelGenConfig invalid = { W, H, -1, 1, 0, 1, 0u };
     NtLevelGenResult result;
     size_t i;
     assert(nt_area_params_count == 26);
@@ -164,7 +198,7 @@ int main(void)
         size_t a, s;
         for (a = 0; a < 5u; ++a) {
             for (s = 1; s <= 10u; ++s) {
-                NtLevelGenConfig cfg = { 64, 128, check_areas[a], 1, 0, (uint32_t)(s * 97u + a * 13u) };
+                NtLevelGenConfig cfg = { 64, 128, check_areas[a], 1, 0, (uint32_t)(s * 97u + a * 13u), 0u };
                 NtLevelGenResult res;
                 assert(nt_levelgen_generate(&cfg, big_tiles, sizeof(big_tiles),
                     big_flags, sizeof(big_flags), makers.data, MAKER_CAPACITY, &res));

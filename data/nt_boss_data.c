@@ -24,19 +24,19 @@ const NtBossData nt_boss_table[NT_BOSS_COUNT] = {
       6, 1, 1u, 0u, 350u, 3.0f, 50u, 0u, 40.0f, -51.0f, 50.0f, -2.0f, 30.0f, 0.0f, 0u },
     /* 6: Nothing/Create_0.gml:2-13 (Palace 7-3) */
     { NT_BOSS_NOTHING, "Nothing", "NUCLEAR THRONE", "NUCLEAR THRONE",
-      7, 3, 0u, 0u, 1500u, 3.0f, 500u, 10u, 44.0f, -44.0f, 44.0f, -44.0f, 44.0f, 0.45f, 1u },
+      7, 3, 0u, 0u, 1500u, 3.0f, 500u, 10u, 44.0f, -125.0f, 124.0f, -24.0f, 79.0f, 0.45f, 1u },
     /* 7: Nothing2/Create_0.gml:2-8 (meleedamage=10, Campfire 0-1 Loop) */
     { NT_BOSS_NOTHING2, "Nothing2", "THRONE II", "THRONE II",
-      0, 1, 0u, 0u, 600u, 3.0f, 70u, 10u, 44.0f, -44.0f, 44.0f, -44.0f, 44.0f, 1.8f, 1u },
+      0, 1, 0u, 0u, 600u, 3.0f, 70u, 10u, 44.0f, -39.0f, 39.0f, -31.0f, 69.0f, 1.8f, 1u },
     /* 8: Van/Create_0.gml:1-25 (drivespeed=8, meleedamage=20 while driving, 0 stopped) */
     { NT_BOSS_VAN, "Van", "IDPD VAN", "FURGONETA IDPD",
-      0, 0, 1u, 1u, 250u, 0.0f, 0u, 20u, 30.0f, -32.0f, 32.0f, -20.0f, 20.0f, 8.0f, 0u },
+      0, 0, 1u, 1u, 250u, 0.0f, 0u, 20u, 30.0f, -37.0f, 36.0f, -22.0f, 21.0f, 8.0f, 0u },
     /* 9: HostileHorror/Create_0.gml:1-19 (noradch >= 2) */
     { NT_BOSS_HOSTILE_HORROR, "HostileHorror", "HOSTILE HORROR", "HORROR HOSTIL",
-      0, 0, 0u, 1u, 60u, 0.0f, 90u, 3u, 16.0f, -14.0f, 14.0f, -14.0f, 14.0f, 2.4f, 0u },
+      0, 0, 0u, 1u, 60u, 0.0f, 90u, 3u, 16.0f, -9.0f, 8.0f, -9.0f, 8.0f, 2.4f, 0u },
     /* 10: Last (IDPD Captain — HQ 106-3, Last/Create_0.gml:1-25) */
     { NT_BOSS_LAST, "Last", "IDPD CAPTAIN", "CAPITAN IDPD",
-      106, 3, 1u, 0u, 1100u, 3.0f, 0u, 10u, 22.0f, -18.0f, 18.0f, -20.0f, 20.0f, 3.0f, 2u }
+      106, 3, 1u, 0u, 1100u, 3.0f, 0u, 10u, 22.0f, -23.0f, 22.0f, -21.0f, 14.0f, 3.0f, 2u }
 };
 
 const NtBossData *nt_boss_by_id(uint8_t id)

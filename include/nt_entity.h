@@ -57,6 +57,8 @@ typedef struct NtEntityWorld {
     NtEntityOps ops[NT_ENTITY_TYPE_COUNT];
     uint16_t active_count;
     bool dispatching;
+    /* Optional: called just before each entity's update (Hito 12: enemies pick the nearest player). */
+    void (*pre_update)(struct NtEntityWorld *world, const NtEntity *entity, void *context);
 } NtEntityWorld;
 
 void nt_entity_world_init(NtEntityWorld *world);

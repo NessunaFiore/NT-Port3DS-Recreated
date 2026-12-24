@@ -33,8 +33,8 @@ static const NtLanguageTextEntry nt_ammo_labels[5] = {
 const char *nt_language_get(NtLanguage language, NtLanguageText key)
 {
     if ((unsigned)key >= NT_TEXT_COUNT) return "";
-    return language == NT_LANGUAGE_EN ? nt_language_text[key].en :
-        nt_language_text[key].es;
+    return language == NT_LANGUAGE_ES ? nt_language_text[key].es :
+        nt_language_text[key].en;
 }
 
 NtLanguage nt_language_move(NtLanguage current, int direction)
@@ -59,6 +59,6 @@ size_t nt_language_max_line_chars(const char *text)
 const char *nt_language_ammo_label(NtLanguage language, unsigned type)
 {
     if (type < 1u || type > 5u) return "";
-    return language == NT_LANGUAGE_EN ? nt_ammo_labels[type - 1u].en :
-        nt_ammo_labels[type - 1u].es;
+    return language == NT_LANGUAGE_ES ? nt_ammo_labels[type - 1u].es :
+        nt_ammo_labels[type - 1u].en;
 }

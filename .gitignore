@@ -1,0 +1,35 @@
+# Original game assets: extracted locally, never committed
+*.png
+*.qoi
+*.bz2
+*.wav
+*.ogg
+*.mp3
+!meta/icon.png
+!meta/banner.png
+!achievement_icons/**
+!docs/screenshots/**
+
+# Generated from the assets
+/gfx/
+/romfs/gfx/
+/romfs/audio/
+
+# Build outputs
+build/
+*.3dsx
+*.cia
+*.elf
+*.smdh
+*.map
+*.lst
+*.o
+*.d
+tools/cia/
+
+__pycache__/
+*.pyc
+
+# Local Cloudflare data (account info)
+.wrangler/
+.dev.vars

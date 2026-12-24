@@ -119,6 +119,7 @@ void nt_entity_update_all(NtEntityWorld *world, void *context)
         if (!callback) continue;
         handle.index = (uint16_t)i;
         handle.generation = entity->generation;
+        if (world->pre_update) world->pre_update(world, entity, context);
         callback(world, handle, context);
     }
     world->dispatching = false;

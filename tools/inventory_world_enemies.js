@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const portDir = path.resolve(__dirname, '..');
-const repo = path.resolve(portDir, '..', 'nt-recreated-public');
+const repo = path.resolve(portDir, 'ref');
 const objectsDir = path.join(repo, 'objects');
 const sourcePath = 'scripts/scrPopEnemies/scrPopEnemies.gml';
 const source = fs.readFileSync(path.join(repo, sourcePath), 'utf8');

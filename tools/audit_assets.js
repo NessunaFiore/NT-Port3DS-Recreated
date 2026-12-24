@@ -1,7 +1,7 @@
 ﻿const fs = require('node:fs');
 const path = require('node:path');
 const portDir = path.resolve(__dirname, '..');
-const root = path.resolve(portDir, '..', 'nt-recreated-public');
+const root = path.resolve(portDir, 'ref');
 function filesUnder(dir) { if (!fs.existsSync(dir)) return []; const out=[]; const stack=[dir]; while(stack.length){const cur=stack.pop(); for(const e of fs.readdirSync(cur,{withFileTypes:true})){const f=path.join(cur,e.name); if(e.isDirectory()) stack.push(f); else out.push(f);}} return out; }
 function parseYY(file){return JSON.parse(fs.readFileSync(file,'utf8').replace(/,(?=\s*[\]}])/g,''));}
 const missingSprites=[];

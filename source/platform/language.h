@@ -5,7 +5,10 @@
 #include <stddef.h>
 
 typedef enum NtLanguage { NT_LANGUAGE_ES = 0, NT_LANGUAGE_EN = 1,
-    NT_LANGUAGE_COUNT = 2 } NtLanguage;
+    NT_LANGUAGE_FR = 2, NT_LANGUAGE_IT = 3, NT_LANGUAGE_PT = 4, NT_LANGUAGE_RU = 5,
+    NT_LANGUAGE_COUNT = 6 } NtLanguage;
+/* This table is Spanish/English: every other language reads the English column.
+   Translated menu texts live in data/nt_strings.c. */
 typedef enum NtLanguageText {
     NT_TEXT_PICK_LANGUAGE = 0,
     NT_TEXT_SPANISH,

@@ -28,6 +28,24 @@ static void record_draw_order(void *user, NtGameDrawKind kind, const char *name,
     ++check->count;
 }
 
+/* Keep the first live enemy at a fixed range from the debug dummy and force its
+   Alarm_1, so tests of probabilistic GML decisions reach the attack. */
+static void force_decision(NtGame *game, float range)
+{
+    size_t i;
+    for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+        if (game->enemy_used[i] && game->enemy_storage[i].active) {
+            NtEntity *body = nt_entity_get(&game->entities, game->enemy_storage[i].entity);
+            if (body && range > 0.0f) {
+                body->x = game->debug_dummy_x + range;
+                body->y = game->debug_dummy_y;
+                body->vx = body->vy = 0.0f;
+            }
+            game->enemy_storage[i].alarm_ticks = 1u;
+            break;
+        }
+}
+
 static void make_map(void)
 {
     int x, y;
@@ -494,7 +512,9 @@ static void test_source_generated_drop_creates_pickup_pool_entity(void)
         spawned = nt_game_spawn_enemy_drop(&game, "MaggotSpawn", 100.0f,
             100.0f, (uint32_t)i + 1u);
     assert(spawned);
-    assert(game.pickup_pool.live == 1u);
+    /* MaggotSpawn/Destroy_0.gml:7-8 rolls twice; with this seed both drop. */
+    assert(game.pickup_pool.live == 2u);
+    assert(game.pickup_storage[1].type == NT_PICKUP_WEAPON);
     assert(game.pickup_storage[0].type == NT_PICKUP_HEALTH ||
         game.pickup_storage[0].type == NT_PICKUP_AMMO);
     assert(game.pickup_storage[0].active);
@@ -561,11 +581,12 @@ static void test_portal_waits_for_logical_zero_and_then_transitions(void)
     nt_game_draw(&game, record_draw_order, &order);
     assert(order.portal >= 0 && order.player > order.portal);
     nt_game_step(&game, input);
-    assert(game.portal_player_hidden && game.portal_disappear_ticks == 25u);
+    /* sprPortalDisappear: 9 frames at image_speed 0.4 -> 23 ticks. */
+    assert(game.portal_player_hidden && game.portal_disappear_ticks == 23u);
     memset(&order, 0xff, sizeof(order)); order.count = 0;
     nt_game_draw(&game, record_draw_order, &order);
     assert(order.player == -1 && order.portal == order.count - 1);
-    for (i = 0; i < 24u; ++i) nt_game_step(&game, input);
+    for (i = 0; i < 22u; ++i) nt_game_step(&game, input);
     assert(!game.portal_transition_ready);
     nt_game_step(&game, input);
     assert(game.portal_transition_ready);
@@ -1573,6 +1594,23 @@ static void test_chest_variants_progression_and_debug_mimic_tell(void)
         }
     assert(weapons_found == 3u);
 
+    /* GiantWeaponChest -> VenuzWeaponSpawn: one weapon per tick for 25 ticks. */
+    nt_game_init(&game, 904u);
+    nt_game_set_level(&game, map, W, H, 3u, 3u);
+    player = nt_game_player(&game);
+    assert(player);
+    assert(nt_game_add_pickup(&game, NT_PICKUP_GIANT_WEAPON_CHEST, player->x, player->y, 0.0f, 0u, 0));
+    nt_game_step(&game, input);
+    assert(game.venuz_weapon_ticks > 0u);
+    for (i = 0; i < 40u; ++i) nt_game_step(&game, input);
+    assert(game.venuz_weapon_ticks == 0u);
+    {
+        unsigned giant_weapons = 0u;
+        for (i = 0; i < NT_GAME_PICKUP_CAPACITY; ++i)
+            if (game.pickup_used[i] && game.pickup_storage[i].type == NT_PICKUP_WEAPON) ++giant_weapons;
+        assert(giant_weapons >= 20u && giant_weapons <= 25u); /* the player may pick up the nearest */
+    }
+
     /* Floor weapon glint animates and wraps < 7.0f. */
     {
         float initial_frame = 0.0f;
@@ -1754,7 +1792,8 @@ static void test_melee_slash_lifetime_and_enemy_abilities(void)
     {
         bool saw_car = false, is_snowbot = false;
         size_t t;
-        for (t = 0; t < 16u; ++t) {
+        for (t = 0; t < 200u && !(saw_car && is_snowbot); ++t) {
+            if (!is_snowbot) force_decision(&game, 100.0f);
             nt_game_step(&game, input);
             for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
                 if (game.projectile_used[i] && game.projectile_storage[i].hostile == 17u) saw_car = true;
@@ -1768,11 +1807,10 @@ static void test_melee_slash_lifetime_and_enemy_abilities(void)
     /* 4) GoldSnowTank fires JockRocket (hostile=12) + EnemyBullet4 (hostile=5). */
     nt_game_init(&game, 6004u);
     assert(nt_game_debug_cell_start(&game, "GoldSnowTank", 6004u));
-    for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
-        if (game.enemy_used[i]) {
-            game.enemy_storage[i].alarm_ticks = 1u;
-            break;
-        }
+    for (i = 0; i < 100u && !game.enemy_storage[0].ammo; ++i) {
+        force_decision(&game, 100.0f);
+        nt_game_step(&game, input);
+    }
     for (i = 0; i < 15u; ++i) nt_game_step(&game, input);
     {
         bool saw_rocket = false, saw_b4 = false;
@@ -1886,19 +1924,21 @@ static void test_etapa_h_characters_and_ratking_poponade(void)
         assert(saw_rage);
     }
 
-    /* 4) Grunt throws PopoNade (hostile == 19u) or fires IDPD bullets in Debug Map. */
+    /* 4) Grunt/Alarm_1.gml: with line of sight and freeze > 40 it fires single IDPD bullets
+          (grenades are only thrown without line of sight; see test_enemy_ai). */
     nt_game_init(&game, 7003u);
     assert(nt_game_debug_cell_start(&game, "Grunt", 7003u));
     {
-        bool saw_nade = false;
+        bool saw_shot = false;
         size_t t;
-        for (t = 0; t < 1500u && !saw_nade; ++t) {
+        game.enemy_storage[0].freeze = 100u;
+        for (t = 0; t < 600u && !saw_shot; ++t) {
             nt_game_step(&game, input);
             for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
-                if (game.projectile_used[i] && game.projectile_storage[i].hostile == 19u)
-                    saw_nade = true;
+                if (game.projectile_used[i] && game.projectile_storage[i].hostile == 9u)
+                    saw_shot = true;
         }
-        assert(saw_nade);
+        assert(saw_shot);
     }
 
     /* 5) Palace 7-3 suppresses normal enemies (GenCont/Alarm_0.gml:21) and spawns the two fixed
@@ -1955,6 +1995,12 @@ static void test_etapa_h_characters_and_ratking_poponade(void)
         bool saw_rc = false;
         size_t t;
         for (t = 0; t < 500u && !saw_rc; ++t) {
+            const NtEntity *necro = nt_entity_get(&game.entities, game.enemy_storage[0].entity);
+            assert(necro);
+            game.corpse_storage[0].active = 1u;
+            game.corpse_storage[0].name = "Bandit";
+            game.corpse_storage[0].x = necro->x;
+            game.corpse_storage[0].y = necro->y;
             nt_game_step(&game, input);
             for (i = 0; i < NT_GAME_DECOR_CAPACITY; ++i)
                 if (game.decor_storage[i].bullet_hit == 7u && game.decor_storage[i].life_frames)
@@ -1970,8 +2016,9 @@ static void test_etapa_h_characters_and_ratking_poponade(void)
         size_t t;
         for (t = 0; t < 400u && !saw_beam; ++t) {
             nt_game_step(&game, input);
-            for (i = 0; i < NT_GAME_DECOR_CAPACITY; ++i)
-                if (game.decor_storage[i].bullet_hit == 8u && game.decor_storage[i].life_frames)
+            /* LaserCrystal/Alarm_2: the EnemyLaser is a Laser beam, not a decor sprite. */
+            for (i = 0; i < NT_GAME_LASER_CAPACITY; ++i)
+                if (game.lasers[i].life && game.lasers[i].hostile)
                     saw_beam = true;
         }
         assert(saw_beam);
@@ -1983,37 +2030,39 @@ static void test_etapa_h_characters_and_ratking_poponade(void)
         bool saw_bolt = false;
         size_t t;
         for (t = 0; t < 400u && !saw_bolt; ++t) {
+            if (!game.enemy_storage[0].ammo) force_decision(&game, 70.0f);
             nt_game_step(&game, input);
-            for (i = 0; i < NT_GAME_DECOR_CAPACITY; ++i)
-                if (game.decor_storage[i].bullet_hit == 9u && game.decor_storage[i].life_frames)
+            /* LightningCrystal/Alarm_2: EnemyLightning segments, kept in game.zaps. */
+            for (i = 0; i < NT_GAME_ZAP_CAPACITY; ++i)
+                if (game.zaps[i].life && game.zaps[i].hostile)
                     saw_bolt = true;
         }
         assert(saw_bolt);
     }
 
+    /* Raven/Alarm_1.gml: a Raven that sees its target never takes off (the old
+       test expected a flight from the pre-audit port). */
     nt_game_init(&game, 7012u);
     assert(nt_game_debug_cell_start(&game, "Raven", 7012u));
     {
-        bool saw_flight = false;
         size_t t;
-        for (t = 0; t < 600u && !saw_flight; ++t) {
+        for (t = 0; t < 200u; ++t) {
+            force_decision(&game, 100.0f);
             nt_game_step(&game, input);
-            if (game.enemy_storage[0].flight_phase > 0u) saw_flight = true;
+            assert(game.enemy_storage[0].flight_phase == 0u);
         }
-        assert(saw_flight);
     }
 
-    /* 8) ExploFreak detonates on close approach; hostile projectile damages Barrel prop. */
+    /* 8) ExploFreak detonates on contact (ExploFreak/Collision_Player.gml). */
+    make_map();
     nt_game_init(&game, 7013u);
-    assert(nt_game_debug_cell_start(&game, "ExploFreak", 7013u));
+    nt_game_set_level(&game, map, W, H, 2u, 2u);
     {
-        NtEntity *ef = nt_entity_get(&game.entities, game.enemy_storage[0].entity);
+        const NtEntity *pl = nt_game_player(&game);
         bool exploded = false;
         size_t t;
-        assert(ef);
-        ef->x = game.debug_dummy_x + 12.0f;
-        ef->y = game.debug_dummy_y;
-        game.enemy_storage[0].alarm_ticks = 1u;
+        assert(pl);
+        assert(nt_game_spawn_enemy(&game, "ExploFreak", pl->x, pl->y, 0x7013u));
         for (t = 0; t < 10u && !exploded; ++t) {
             nt_game_step(&game, input);
             for (i = 0; i < NT_GAME_DECOR_CAPACITY; ++i)
@@ -2040,14 +2089,19 @@ static void test_35_item_gml_regressions(void)
             assert(nt_game_damage_enemy(&game, game.enemy_storage[i].entity, 99.0f, 0.0f, 0.0f));
             break;
         }
-    nt_game_step(&game, input);
     {
         size_t b3 = 0u;
         bool saw_explo = false;
+        unsigned tick;
+        /* WaterMineExplode/Step_0.gml blows at its tenth frame, not on death. */
+        nt_game_step(&game, input);
+        for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
+            assert(!game.projectile_used[i] || game.projectile_storage[i].hostile != 8u);
+        for (tick = 0u; tick < 30u && game.mines[0].ticks; ++tick) nt_game_step(&game, input);
+        nt_game_step(&game, input); /* its bullets leave the spawn queue */
         for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
             if (game.projectile_used[i] && game.projectile_storage[i].hostile == 8u) ++b3;
-        for (i = 0; i < NT_GAME_DECOR_CAPACITY; ++i)
-            if (game.decor_storage[i].life_frames && game.decor_storage[i].bullet_hit == 3u) saw_explo = true;
+        saw_explo = game.debug_last_explo_x > 0.0f;
         assert(b3 == 16u && saw_explo);
     }
 
@@ -2055,21 +2109,10 @@ static void test_35_item_gml_regressions(void)
     nt_game_init(&game, 7002u);
     assert(nt_game_debug_cell_start(&game, "FrogEgg", 7002u));
     {
-        float x0 = 0.0f, y0 = 0.0f;
         bool hatched_exploder = false;
         for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
             if (game.enemy_used[i]) {
-                const NtEntity *e = nt_entity_get_const(&game.entities, game.enemy_storage[i].entity);
-                x0 = e->x; y0 = e->y;
-                game.enemy_storage[i].alarm_ticks = 1u;
-                break;
-            }
-        nt_game_step(&game, input);
-        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
-            if (game.enemy_used[i]) {
-                const NtEntity *e = nt_entity_get_const(&game.entities, game.enemy_storage[i].entity);
-                assert(fabsf(e->x - x0) < 0.01f && fabsf(e->y - y0) < 0.01f);
-                game.enemy_storage[i].alarm_ticks = 1u;
+                game.enemy_storage[i].alarm_ticks = 1u; /* FrogEgg/Alarm_1.gml hatches at once */
                 break;
             }
         nt_game_step(&game, input);
@@ -2333,7 +2376,9 @@ static void test_17_item_round2_regressions(void)
     assert(nt_game_debug_cell_start(&game, "DogGuardian", 9103u));
     {
         bool saw_leap = false;
-        for (i = 0; i < 60u; ++i) {
+        /* DogGuardian/Create_0: alarm[1] = 120 + random(10), then every 30 + random(20) with a 2/3
+           chance inside 100 + random(60) px: the old 60-tick window assumed a 15..30 tick alarm. */
+        for (i = 0; i < 600u && !saw_leap; ++i) {
             size_t j;
             nt_game_step(&game, input);
             for (j = 0; j < NT_GAME_ENEMY_CAPACITY; ++j)
@@ -2676,8 +2721,10 @@ static void test_revision1_etapa_c_critical_regressions(void)
         assert(nt_game_spawn_enemy(&game, "Exploder", pl->x, pl->y, 0xC004u));
         step(&game, 0, 0, 0.0f, false, false, false);
         assert(nt_game_live_enemies(&game) == 0u);
+        /* Exploder/Destroy_0.gml:4-12: check the 8 queued shots. The Exploder now
+           moves before touching (speed 3), so a shot may hit on its first tick. */
+        assert(game.pending_hostile_projectile_count == 8u);
         step(&game, 0, 0, 0.0f, false, false, false);
-        assert(nt_game_live_projectiles(&game) >= 8u);
 
         init_game(&game, 0xC005u);
         pl = nt_game_player(&game);
@@ -2690,8 +2737,9 @@ static void test_revision1_etapa_c_critical_regressions(void)
             if (game.decor_storage[i].bullet_hit == 10u) ++gas_cnt;
         }
         assert(pops >= 5u && gas_cnt >= 15u);
+        /* SuperFrog/Destroy_0.gml: 20 queued shots (it moves before touching). */
+        assert(game.pending_hostile_projectile_count == 20u);
         step(&game, 0, 0, 0.0f, false, false, false);
-        assert(nt_game_live_projectiles(&game) >= 20u);
     }
 
     /* 5. InvLaserCrystal Alarm_3 real teleport (InvLaserCrystal/Alarm_3.gml:1-18). */
@@ -2796,7 +2844,14 @@ static void test_revision1_etapa_d_important_regressions(void)
                 game.enemy_storage[i].rage = 0u;
                 break;
             }
-        for (tick = 0; tick < 80u && (slow_cnt + fast_cnt) == 0; ++tick) {
+        for (tick = 0; tick < 200u && (slow_cnt + fast_cnt) == 0; ++tick) {
+            for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+                if (game.enemy_used[i] && game.enemy_storage[i].active &&
+                    !game.enemy_storage[i].rage) {
+                    game.enemy_storage[i].aiming = 0u;
+                    break;
+                }
+            force_decision(&game, 120.0f);
             step(&game, 0, 0, 0.0f, false, false, false);
             for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
                 if (game.projectile_used[i] && game.projectile_storage[i].hostile == 14u) {
@@ -2842,7 +2897,9 @@ static void test_revision1_etapa_d_important_regressions(void)
                     if (game.enemy_storage[i].rage == 2u) saw_leap = true;
                     else if (saw_leap && game.enemy_storage[i].rage == 0u) {
                         assert(game.enemy_storage[i].ammo == 0u);
-                        assert(game.enemy_storage[i].alarm_ticks >= 25u);
+                        /* DogGuardian/Alarm_3.gml:9 sets alarm[1] = 8 on landing (the old check, >= 25,
+                           used Alarm_1's own 30..50 and was wrong). */
+                        assert(game.enemy_storage[i].alarm_ticks <= 8u);
                         landed = true;
                     }
                 }
@@ -2856,18 +2913,16 @@ static void test_revision1_etapa_d_important_regressions(void)
         bool saw_car = false, became_snowbot = false;
         nt_game_init(&game, 0xD006u);
         assert(nt_game_debug_cell_start(&game, "SnowBotCar", 0xD006u));
-        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
-            if (game.enemy_used[i] && game.enemy_storage[i].active) {
-                game.enemy_storage[i].alarm_ticks = 1u;
-                break;
-            }
-        step(&game, 0, 0, 0.0f, false, false, false);
-        for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
-            if (game.enemy_used[i] && game.enemy_storage[i].active && game.enemy_storage[i].source &&
-                strcmp(game.enemy_storage[i].source->name, "SnowBot") == 0)
-                became_snowbot = true;
-        for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
-            if (game.projectile_used[i] && game.projectile_storage[i].hostile == 17u) saw_car = true;
+        for (tick = 0; tick < 200u && !saw_car; ++tick) {
+            force_decision(&game, 100.0f);
+            step(&game, 0, 0, 0.0f, false, false, false);
+            for (i = 0; i < NT_GAME_ENEMY_CAPACITY; ++i)
+                if (game.enemy_used[i] && game.enemy_storage[i].active && game.enemy_storage[i].source &&
+                    strcmp(game.enemy_storage[i].source->name, "SnowBot") == 0)
+                    became_snowbot = true;
+            for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i)
+                if (game.projectile_used[i] && game.projectile_storage[i].hostile == 17u) saw_car = true;
+        }
         assert(saw_car && became_snowbot);
     }
 
@@ -2902,9 +2957,322 @@ static void test_revision1_etapa_d_important_regressions(void)
     }
 }
 
+/* GammaGuts/Collision_enemy.gml and CrownObject/Step_0 + Alarm_0. */
+/* The run clock stops on death and once the game is beaten; animations keep ticking. */
+static void test_run_clock_stops_on_death_and_victory(void)
+{
+    NtGame game;
+    NtGameInput input = {0};
+    uint32_t at;
+    make_map();
+    init_game(&game, 0xC10Cu);
+    nt_game_step(&game, input);
+    nt_game_step(&game, input);
+    assert(game.play_ticks == 2u);
+    game.win_state = NT_WIN_SIT;
+    at = game.play_ticks;
+    nt_game_step(&game, input);
+    assert(game.play_ticks == at);
+    game.win_state = NT_WIN_NONE;
+    game.game_over = true;
+    nt_game_step(&game, input);
+    assert(game.play_ticks == at);
+}
+
+/* Skeleton comes from a Melting dying on a ReviveCircle; the Frog ignores toxic gas. */
+static void test_skeleton_and_frog(void)
+{
+    NtGame game;
+    NtGameInput input = {0};
+    const NtEntity *pl;
+    NtGameShell *circle;
+    float x0, y0;
+    size_t t;
+    make_map();
+    memset(map, NT_TILE_FLOOR, sizeof(map));
+    init_game(&game, 0x5CE1u);
+    nt_game_set_character(&game, NT_RACE_MELTING);
+    pl = nt_game_player(&game);
+    circle = (NtGameShell *)nt_ring_push(&game.decor_ring);
+    memset(circle, 0, sizeof(*circle));
+    circle->x = pl->x; circle->y = pl->y;
+    circle->life_frames = 30u; circle->bullet_hit = 7u;
+    game.level = 5u;
+    (void)nt_game_damage_player(&game, 50.0f, 0.0f);
+    nt_game_step(&game, input);
+    pl = nt_game_player(&game);
+    assert(game.player_race_id == NT_RACE_SKELETON);
+    assert(pl->hp == 1 && game.level == 1u && !game.game_over);
+
+    init_game(&game, 0xF60Cu);
+    nt_game_set_character(&game, NT_RACE_FROG);
+    assert(game.player_race_id == NT_RACE_FROG);
+    pl = nt_game_player(&game);
+    x0 = pl->x; y0 = pl->y;
+    input.move_x = 1.0f;
+    for (t = 0u; t < 5u; ++t) nt_game_step(&game, input);
+    pl = nt_game_player(&game);
+    assert(pl->x > x0 + 10.0f); /* always at full speed */
+    input.move_x = 0.0f;
+    nt_game_step(&game, input);
+    x0 = nt_game_player(&game)->x;
+    nt_game_step(&game, input);
+    assert(fabsf(nt_game_player(&game)->x - x0) > 3.0f); /* it never stops by itself */
+    input.ability_held = true;
+    nt_game_step(&game, input);
+    x0 = nt_game_player(&game)->x; y0 = nt_game_player(&game)->y;
+    for (t = 0u; t < 40u; ++t) nt_game_step(&game, input);
+    assert(nt_game_player(&game)->x == x0 && nt_game_player(&game)->y == y0);
+    input.ability_held = false;
+    game.events.uniq = 0u;
+    nt_game_step(&game, input);
+    assert(game.events.uniq >= 30u * 400u); /* thirty clouds */
+    {
+        const int16_t hp = nt_game_player(&game)->hp;
+        for (t = 0u; t < 60u; ++t) nt_game_step(&game, input);
+        assert(nt_game_player(&game)->hp == hp); /* its own gas does nothing */
+    }
+}
+
+/* Crown Vault chest: only with a crown, and a stored Frog Pistol returns golden. */
+static void test_proto_chest_golden_frog(void)
+{
+    NtGame game;
+    NtGameInput input = {0};
+    const NtEntity *pl;
+    make_map();
+    memset(map, NT_TILE_FLOOR, sizeof(map));
+    init_game(&game, 0x9907u);
+    pl = nt_game_player(&game);
+    nt_game_place_proto_chest(&game, pl->x + 64.0f, pl->y);
+    assert(!game.proto_chest_active);
+    { /* no crown: not even an ordinary weapon chest (the Vault holds nothing else) */
+        size_t k;
+        for (k = 0u; k < NT_GAME_PICKUP_CAPACITY; ++k)
+            assert(!game.pickup_used[k] || game.pickup_storage[k].type != NT_PICKUP_WEAPON_CHEST);
+    }
+
+    init_game(&game, 0x9908u);
+    nt_game_set_loadout(&game, (uint8_t)NT_CROWN_DEATH, 0u);
+    game.proto_wep = 120u; /* wep_frog_pistol, stored on an earlier visit */
+    pl = nt_game_player(&game);
+    nt_game_place_proto_chest(&game, pl->x, pl->y);
+    assert(game.proto_chest_active && game.proto_wep == 127u);
+    nt_game_step(&game, input);
+    assert(game.proto_chest_open && game.proto_wep == 56u);
+}
+
+/* GML depths: pickups lie under the actors, explosions over them. */
+typedef struct LayerProbe { int count, pickup, player, level_up; } LayerProbe;
+static void layer_probe(void *user, NtGameDrawKind kind, const char *name, NtGameDrawState state,
+    float x, float y, float angle, float image_index)
+{
+    LayerProbe *p = (LayerProbe *)user;
+    (void)name; (void)state; (void)x; (void)y; (void)angle; (void)image_index;
+    ++p->count;
+    if (kind == NT_GAME_DRAW_PICKUP) p->pickup = p->count;
+    if (kind == NT_GAME_DRAW_PLAYER) p->player = p->count;
+    if (kind == NT_GAME_DRAW_LEVEL_UP) p->level_up = p->count;
+}
+
+static void test_draw_layers_follow_gml_depth(void)
+{
+    static NtGame game;
+    LayerProbe probe;
+    const NtEntity *pl;
+    make_map();
+    memset(&probe, 0, sizeof(probe));
+    init_game(&game, 0x1A7Eu);
+    pl = nt_game_player(&game);
+    assert(nt_game_add_pickup(&game, NT_PICKUP_HEALTH, pl->x, pl->y, 12.0f, 0u, 2));
+    game.level_up_fx_ticks = 10u;
+    nt_game_draw(&game, layer_probe, &probe);
+    assert(probe.pickup && probe.player && probe.level_up);
+    assert(probe.pickup < probe.player);
+    assert(probe.player < probe.level_up);
+}
+
+/* Rad/Collision_Wall and mp_potential_step: rads never cross a wall. */
+static void test_rads_stay_behind_walls(void)
+{
+    NtGame game;
+    NtGameInput input;
+    const float wall = 6.0f * NT_GAME_TILE_SIZE;
+    unsigned y, t;
+    size_t i, seen = 0u;
+    memset(&input, 0, sizeof(input));
+    make_map();
+    memset(map, NT_TILE_FLOOR, sizeof(map));
+    for (y = 0u; y < H; ++y) map[y * W + 6u] = NT_TILE_WALL;
+    init_game(&game, 0x4AD5u);
+    assert(nt_game_spawn_rads(&game, wall - 12.0f, 4.0f * NT_GAME_TILE_SIZE, 10u) > 0u);
+    for (t = 0u; t < 40u; ++t) {
+        nt_game_step(&game, input);
+        for (i = 0u; i < NT_GAME_RAD_CAPACITY; ++i)
+            if (game.rad_used[i] && game.rad_storage[i].active) {
+                assert(game.rad_storage[i].x < wall);
+                ++seen;
+            }
+    }
+    assert(seen > 0u);
+}
+
+/* mskBolt turns with the bolt: a wall beside a vertical bolt is not touched. */
+static void test_bolt_mask_turns(void)
+{
+    NtGame game;
+    unsigned y;
+    make_map();
+    memset(map, NT_TILE_FLOOR, sizeof(map));
+    for (y = 0u; y < H; ++y) map[y * W + 6u] = NT_TILE_WALL;
+    init_game(&game, 0xB017u);
+    {
+        const float wall = 6.0f * NT_GAME_TILE_SIZE;
+        const float cy = 4.0f * NT_GAME_TILE_SIZE;
+        assert(!nt_game_bolt_hits_wall(&game, wall - 10.0f, cy, 90.0f, false)); /* flying up */
+        assert(nt_game_bolt_hits_wall(&game, wall - 10.0f, cy, 0.0f, false));   /* its tip */
+        assert(!nt_game_bolt_hits_wall(&game, wall - 10.0f, cy, 0.0f, true));   /* heavy: shorter */
+        assert(!nt_game_bolt_hits_wall(&game, wall - 10.0f, cy, 180.0f, false));
+    }
+}
+
+static void test_gamma_guts_blast_and_crown_follow(void)
+{
+    NtGame game;
+    NtGameInput input = {0};
+    const NtEntity *pl;
+    float px, py;
+    size_t i, t;
+    make_map();
+    memset(map, NT_TILE_FLOOR, sizeof(map));
+    init_game(&game, 0x6A11u);
+    assert(nt_game_apply_mutation_direct(&game, NT_MUT_GAMMA_GUTS));
+    pl = nt_game_player(&game);
+    px = pl->x; py = pl->y;
+    /* A Maggot (2 hp) dies on contact; its blast reaches the Bandit 24 px away. */
+    assert(nt_game_spawn_enemy(&game, "Maggot", px, py, 1u));
+    assert(nt_game_spawn_enemy(&game, "Bandit", px + 24.0f, py, 2u));
+    nt_game_step(&game, input);
+    for (i = 0u; i < NT_GAME_ENEMY_CAPACITY; ++i) {
+        const NtGameEnemy *en = &game.enemy_storage[i];
+        if (game.enemy_used[i] && en->source && strcmp(en->source->name, "Bandit") == 0)
+            assert(en->dead || !en->active); /* 4 hp < 8 blast damage */
+    }
+
+    init_game(&game, 0x6A12u);
+    nt_game_set_loadout(&game, (uint8_t)NT_CROWN_DEATH, 0u);
+    nt_game_step(&game, input);
+    assert(game.crown_pet.active);
+    game.crown_pet.x -= 140.0f; /* left far behind: it must close the gap again */
+    for (t = 0u; t < 150u; ++t) nt_game_step(&game, input);
+    pl = nt_game_player(&game);
+    assert(hypotf(pl->x - game.crown_pet.x, pl->y - game.crown_pet.y) < 96.0f);
+}
+
+/* HealFX (HPPickup/Collision_Player.gml:13): picking up health leaves a rising sprHealFX on the player. */
+static bool decor_has_kind(const NtGame *game, uint8_t kind)
+{
+    size_t i;
+    for (i = 0; i < NT_GAME_DECOR_CAPACITY; ++i)
+        if (game->decor_storage[i].life_frames && game->decor_storage[i].age_frames < game->decor_storage[i].life_frames &&
+            game->decor_storage[i].bullet_hit == kind) return true;
+    return false;
+}
+
+static void test_heal_fx_on_health_pickup(void)
+{
+    NtGame game;
+    NtGameInput input = {0};
+    NtEntity *pl;
+    init_game(&game, 0xFE1u);
+    pl = (NtEntity *)nt_game_player(&game);
+    assert(pl);
+    pl->hp = 1;
+    assert(nt_game_add_pickup(&game, NT_PICKUP_HEALTH, pl->x, pl->y, 0.0f, 0u, 1));
+    nt_game_step(&game, input);
+    assert(nt_game_player(&game)->hp > 1);
+    assert(decor_has_kind(&game, 60u));
+}
+
+/* LaserCrystal/Other_10.gml:10-21: while it charges its beam, LaserCharge sparks converge on it. */
+static void test_laser_crystal_charge_sparks(void)
+{
+    NtGame game;
+    NtGameInput input = {0};
+    bool saw = false;
+    unsigned i;
+    nt_game_init(&game, 0xFE2u);
+    assert(nt_game_debug_cell_start(&game, "LaserCrystal", 0xFE2u));
+    for (i = 0; i < 900u && !saw; ++i) {
+        nt_game_step(&game, input);
+        saw = decor_has_kind(&game, 61u);
+    }
+    assert(saw);
+}
+
+/* PortalClear is a 64x64 box (sprPortalClear): PopoFreak/Create_0.gml:21 breaks the diagonal walls too. */
+static void test_portal_clear_is_a_64_box(void)
+{
+    enum { N = 24 };
+    static uint8_t m[N * N];
+    NtGame game;
+    unsigned x, y;
+    for (y = 0u; y < N; ++y) for (x = 0u; x < N; ++x)
+        m[y * N + x] = (x == 0u || y == 0u || x == N - 1u || y == N - 1u ||
+            (x >= 11u && x <= 13u && y >= 11u && y <= 13u && !(x == 12u && y == 12u))) ? NT_TILE_WALL : NT_TILE_FLOOR;
+    nt_game_init(&game, 0xB05u);
+    nt_game_set_level(&game, m, N, N, 3, 3);
+    assert(game.terrain_storage[11 * N + 11] == NT_TILE_WALL);
+    assert(nt_game_spawn_enemy(&game, "PopoFreak", 12.0f * 32.0f + 16.0f, 12.0f * 32.0f + 16.0f, 0xB05u));
+    assert(game.terrain_storage[11 * N + 11] == NT_TILE_FLOOR); /* diagonal: outside the old r=16 circle */
+    assert(game.terrain_storage[13 * N + 13] == NT_TILE_FLOOR);
+    assert(game.terrain_storage[12 * N + 13] == NT_TILE_FLOOR);
+}
+
+/* Player/Collision_prop.gml: overlapping a prop pushes the player 1 away from it, every tick. */
+static void test_prop_pushes_player_away(void)
+{
+    NtGame game;
+    NtEntity *pl;
+    float c[1][2];
+    init_game(&game, 0xFE3u);
+    pl = (NtEntity *)nt_game_player(&game);
+    assert(pl);
+    pl->vx = pl->vy = 0.0f;
+    c[0][0] = pl->x - 10.0f; c[0][1] = pl->y; /* prop to the left: push to the right */
+    nt_game_push_player_from_props(&game, (const float (*)[2])c, 1u);
+    assert(pl->vx > 0.8f && fabsf(pl->vy) < 0.3f);
+}
+
+/* Player/Step_0.gml:755-762: only Y.V's horn shakes the screen by 5. */
+static void test_yv_horn_shakes_screen_only_for_yv(void)
+{
+    NtGame game;
+    init_game(&game, 0xFE4u);
+    game.shake = 0.0f;
+    game.player_race_id = NT_RACE_FISH;
+    nt_game_yv_horn(&game);
+    assert(game.shake == 0.0f);
+    game.player_race_id = NT_RACE_VENUZ;
+    nt_game_yv_horn(&game);
+    assert(game.shake >= 5.0f);
+}
+
 int main(void)
 {
     make_map();
+    test_yv_horn_shakes_screen_only_for_yv();
+    test_prop_pushes_player_away();
+    test_portal_clear_is_a_64_box();
+    test_laser_crystal_charge_sparks();
+    test_heal_fx_on_health_pickup();
+    test_run_clock_stops_on_death_and_victory();
+    test_skeleton_and_frog();
+    test_proto_chest_golden_frog();
+    test_bolt_mask_turns();
+    test_rads_stay_behind_walls();
+    test_draw_layers_follow_gml_depth();
+    test_gamma_guts_blast_and_crown_follow();
     test_move_and_wall_collision();
     test_maggot_damage_death_knockback_per_ported_weapon();
     test_maggot_spawn_mask_and_death_burst();

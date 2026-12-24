@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-GML = ROOT.parent / "nt-recreated-public"
+GML = ROOT / "ref"
 OUT_H = ROOT / "data" / "nt_mutation_data.h"
 OUT_C = ROOT / "data" / "nt_mutation_data.c"
 

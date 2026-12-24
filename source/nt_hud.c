@@ -18,7 +18,7 @@ bool nt_hud_format(char *output, size_t output_capacity,
     NtLanguage language, const NtHudData *data)
 {
     size_t used = 0;
-    const bool en = language == NT_LANGUAGE_EN;
+    const bool en = language != NT_LANGUAGE_ES;
     if (!output || !output_capacity || !data) return false;
     output[0] = '\0';
     TEXT_LINE("runtime C99");

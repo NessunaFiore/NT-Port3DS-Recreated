@@ -50,11 +50,11 @@ const NtPropDef nt_prop_defs[] = {
     { "Pillar",               7,   true,  70, 11.0f, -16,  15, -26,  12, NT_PROP_FX_NONE,            "sprNuclearPillar",      "sprNuclearPillarHurt",  "sprNuclearPillarDead" },
     { "SmallGenerator",       7,   true,  40, 11.0f, -16,  13, -16,  15, NT_PROP_FX_GREEN_EXPLOSION, "sprSmallGenerator",     "sprSmallGeneratorHurt", "sprSmallGeneratorDead" },
     { "ThroneStatue",         7,   false, 1000, 14.0f, -8,  7, -18,  13, NT_PROP_FX_NONE,            "sprThroneStatue",       "sprThroneStatue",       "sprThroneStatueDead" },
-    { "BigGeneratorInactive", 7,   true,  200, 14.0f,-28, 55, -31,  63, NT_PROP_FX_GREEN_EXPLOSION, "sprBigGenerator",         "sprBigGeneratorHurt",    "sprBigGeneratorDead" },
+    { "BigGeneratorInactive", 7,   true,  230, 14.0f,-28, 55, -31,  63, NT_PROP_FX_GREEN_EXPLOSION, "sprBigGenerator",         "sprBigGeneratorHurt",    "sprBigGeneratorDead" },
     /* Area 100: Crown Vault */
     { "Torch",               100,  true,  20,  8.0f,  -6,   5,  -8,   8, NT_PROP_FX_NONE,            "sprTorch",              "sprTorchHurt",          "sprTorchDead" },
     { "CrownPed",            100,  false, 1000, 16.0f,-31, 30, -31,  30, NT_PROP_FX_NONE,            "sprCrownPedIdle",       "sprCrownPedIdle",       "sprCrownPedIdle" },
-    { "VaultStatue",         100,  false, 1000, 12.0f, -8,  7, -18,  13, NT_PROP_FX_NONE,            "sprVaultStatue",        "sprVaultStatue",        "sprVaultStatue" },
+    { "VaultStatue",         100,  true,    50, 12.0f, -8,  7, -18,  13, NT_PROP_FX_DEBRIS_DUST,            "sprVaultStatue",        "sprVaultStatueHurt",    "sprVaultStatueDead" },
     { "ProtoChest",          100,  false, 1000, 10.0f,-12, 11,  -7,   7, NT_PROP_FX_NONE,            "sprProtoChest",         "sprProtoChest",         "sprProtoChestOpen" },
     /* Area 101: Oasis */
     { "Anchor",              101,  true,  50, 14.0f, -20,  19, -17,  18, NT_PROP_FX_DEBRIS_DUST,     "sprAnchor",             "sprAnchorHurt",         "sprAnchorDead" },
@@ -68,11 +68,15 @@ const NtPropDef nt_prop_defs[] = {
     { "MoneyPile",           103,  true,   1,  8.0f, -13,  12,  -9,   8, NT_PROP_FX_DEBRIS_MONEY,    "sprMoneyPile",          "sprMoneyPileHurt",      "sprMoneyPileDead" },
     { "YVStatue",            103,  true,  15, 10.0f,  -9,   7, -17,   9, NT_PROP_FX_NONE,            "sprYVStatue",           "sprYVStatueHurt",       "sprYVStatueDead" },
     { "GoldBarrel",          103,  true,   1,  8.0f,  -6,   5,  -7,   9, NT_PROP_FX_EXPLOSION,       "sprGoldBarrel",         "sprGoldBarrelHurt",     "sprGoldBarrelDead" },
+    /* 5-1 with Last Wish (IceFlower/Create_0.gml: max_hp 450) */
+    { "IceFlower",             5,  true, 450, 12.0f, -15,  14, -14,  13, NT_PROP_FX_NONE,            "sprIceFlowerIdle",      "sprIceFlowerHurt",      "sprIceFlowerDead" },
     /* Area 105: Jungle */
     { "BigFlower",           105,  true,   8, 12.0f, -15,  14, -14,  13, NT_PROP_FX_NONE,            "sprBigFlowerIdle",      "sprBigFlowerHurt",      "sprBigFlowerDead" },
     { "Bush",                105,  true,   1,  8.0f, -10,   9,  -8,   8, NT_PROP_FX_DEBRIS_LEAVES,   "sprBushIdle",           "sprBushHurt",           "sprBushDead" },
     /* Area 106: IDPD HQ */
     { "PlantPot",            106,  true,   3,  8.0f,  -8,   7, -12,  11, NT_PROP_FX_NONE,            "sprPlantPotIdle",       "sprPlantPotHurt",       "sprPlantPotDead" },
+    { "LastIntro",           106,  true,   1, 12.0f, -18,  17, -49, -13, NT_PROP_FX_NONE,            "sprDeskIdle",           "sprDeskIdle",           "sprDeskDead" },
+    { "BigTV",               106,  true,   1, 24.0f, -56,  56, -43,  41, NT_PROP_FX_NONE,            "sprBigTVOff",           "sprBigTVDead",          "sprBigTVDead" },
     /* Area 107: Y.V.'s Crib */
     { "CarVenusFixed",       107,  true,  25, 13.0f, -16,  15, -13,  14, NT_PROP_FX_EXPLOSION,       "sprVenusCarFixed",      "sprVenusCarFixedHurt",  "sprScorchmark" },
     { "VenuzTV",             107,  true, 1000, 14.0f,-58,  47, -70,  -9, NT_PROP_FX_NONE,            "sprVenuzTV",            "sprVenuzTVHurt",        "sprVenuzTVDead" },

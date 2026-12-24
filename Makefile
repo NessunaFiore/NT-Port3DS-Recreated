@@ -16,7 +16,7 @@ include $(DEVKITARM)/3ds_rules
 TARGET := nt3ds_runtime
 APP_TITLE := Nuclear Throne 3DS
 APP_DESCRIPTION := Nuclear Throne for Nintendo 3DS
-APP_AUTHOR	:=	Xanny
+APP_AUTHOR	:=	NessunaFiore
 ICON		:=	meta/icon.png
 BUILD		:=	build
 SOURCES		:=	source source/platform data
@@ -27,7 +27,7 @@ ROMFS		:=	romfs
 GFXBUILD	:=	$(ROMFS)/gfx
 ASSET_MAKEFILE	:=	gfx/nt3ds_area_assets.mk
 ASSET_STAMP	:=	gfx/nt3ds_area_assets.stamp
-GML_REPO	:=	../nt-recreated-public
+GML_REPO	:=	ref
 PYTHON		?=	python
 NODE		?=	node
 ENEMY_GML	:=	$(wildcard $(GML_REPO)/objects/*/*.gml) $(GML_REPO)/scripts/scrPopEnemies/scrPopEnemies.gml $(GML_REPO)/scripts/scrArea/scrArea.gml
@@ -88,7 +88,7 @@ CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 PICAFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.v.pica)))
 SHLISTFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.shlist)))
-GFXFILES	:=	$(GENERATED_AREA_GFXFILES)
+GFXFILES	:=	$(GENERATED_AREA_GFXFILES) nt3ds_achievements.t3s
 BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
 
 ifeq ($(strip $(CPPFILES)),)
@@ -162,7 +162,7 @@ check_hud_formats:
 prepare_assets:
 	@test -f $(ASSET_STAMP) || $(PYTHON) tools/prepare_area_assets.py
 
-$(ASSET_STAMP): tools/prepare_area_assets.py tools/generate_enemy_data.js tools/generate_chest_data.js tools/generate_character_data.js $(ENEMY_GML)
+$(ASSET_STAMP): tools/prepare_area_assets.py tools/generate_enemy_data.js tools/generate_chest_data.js tools/generate_character_data.js tools/enemy_data_overrides.txt $(ENEMY_GML)
 	@$(NODE) tools/generate_enemy_data.js
 	@$(NODE) tools/generate_chest_data.js
 	@$(NODE) tools/generate_character_data.js

@@ -56,7 +56,7 @@ static bool nt_area_allows_styleb(int16_t area_id, uint8_t subarea) {
      * Floor/Create_0.gml:30 (area_campfire excluded)
      * FloorMaker/Create_0.gml:4,13,27 (Vault 100, Crib 107, Palace 7-3, HQ 106-3 excluded)
      */
-    if (area_id == 0 || area_id == 100 || area_id == 107) {
+    if (area_id == 0 || area_id == 100) { /* Crib (107) may roll styleb: sprFloor107B exists */
         return false;
     }
     if ((area_id == 7 || area_id == 106) && subarea == 3) {
@@ -153,7 +153,7 @@ bool nt_world_tiles_build(NtWorldTiles *wt,
     nt_rng_seed(&rng, seed ^ 0x574F524Cu ^ ((uint32_t)(uint16_t)area_id << 16) ^ (uint32_t)subarea);
     allow_styleb = nt_area_allows_styleb(area_id, subarea);
     /* FloorMaker/Create_0.gml:3: 1/2 in Cursed Caves (104), 1/6 elsewhere */
-    styleb_denom = (area_id == 104) ? 2u : 6u;
+    styleb_denom = 12u; /* FloorMaker/Create_0.gml:3 precedence */
 
     /* Pass 1: mark 32x32 Floor cells -> 2x2 subcells of NT_SUB_FLOOR and roll floor_meta */
     for (cy = 0; cy < height; ++cy) {
@@ -301,6 +301,19 @@ bool nt_world_tiles_build(NtWorldTiles *wt,
     return true;
 }
 
+void nt_world_tiles_apply_styleb(NtWorldTiles *wt, const uint8_t *candidate_flags) {
+    size_t i, cells;
+    bool allow;
+    if (!wt || !wt->floor_meta || !candidate_flags) return;
+    cells = (size_t)wt->width * (size_t)wt->height;
+    allow = nt_area_allows_styleb(wt->area_id, wt->subarea);
+    for (i = 0; i < cells; ++i) {
+        wt->floor_meta[i] &= (uint8_t)~NT_FLOOR_META_STYLEB_BIT;
+        if (allow && (candidate_flags[i] & NT_CANDIDATE_STYLEB))
+            wt->floor_meta[i] |= NT_FLOOR_META_STYLEB_BIT;
+    }
+}
+
 NtWallOutlineRect nt_world_wall_lrwh(const NtWorldTiles *wt, int sx, int sy) {
     /*
      * scripts/macros_general/macros_general.gml:108-127:
@@ -357,6 +370,17 @@ unsigned nt_world_sub_top_frame(uint8_t sub_meta, unsigned top_count) {
         return (8u + (base & 3u)) % top_count;
     }
     return base % top_count;
+}
+
+unsigned nt_world_sub_top_frame_at(int sx, int sy, unsigned top_count) {
+    uint32_t v = (uint32_t)sx * 73856093u ^ (uint32_t)sy * 19349663u ^ 0x7F4A7C15u;
+    unsigned index, small;
+    if (top_count == 0u) return 0u;
+    v ^= v >> 15; v *= 0x2C1B3C6Du; v ^= v >> 12; v *= 0x297A2D39u; v ^= v >> 15;
+    if (v % 200u == 0u) return 3u % top_count;
+    small = (unsigned)((v >> 8) % 9u);
+    index = (small < 7u ? 0u : small - 6u) + 4u * (unsigned)((v >> 20) % 3u);
+    return index % top_count;
 }
 
 unsigned nt_world_tiles_add_small_walls(NtWorldTiles *wt,

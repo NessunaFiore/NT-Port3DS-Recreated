@@ -21,7 +21,8 @@ enum {
     NT_WORLD_SCORCH_CAPACITY = 64,
     NT_WORLD_DETAIL_CAPACITY = 160,
     NT_WORLD_BONES_CAPACITY = 128,
-    NT_WORLD_TOPDECAL_CAPACITY = 96
+    NT_WORLD_TOPDECAL_CAPACITY = 96,
+    NT_WORLD_LIGHTBEAM_CAPACITY = 24
 };
 
 typedef struct NtWorldProp {
@@ -71,8 +72,16 @@ typedef struct NtWorldProps {
     NtWorldDecal top_decals[NT_WORLD_TOPDECAL_CAPACITY];
     uint16_t top_decal_count;
 
+    /* objects/LightBeam (Oasis): drawn additively, fading with distance from the view centre. */
+    NtWorldDecal light_beams[NT_WORLD_LIGHTBEAM_CAPACITY];
+    uint16_t light_beam_count;
+
     bool has_carpet;
     bool throne_generators_active;
+    /* Set around damage from an attack that stays alive (slash, explosion, bolt): scr_can_hit
+       then skips a prop hurt in the last 6 ticks. */
+    bool respect_inframes;
+    bool hostile_source; /* team_enemy attacker: scr_can_hit fails on team-1 props (BigGenerator) */
     float carpet_x, carpet_y;
 } NtWorldProps;
 
@@ -102,8 +111,19 @@ void nt_world_props_step(NtWorldProps *wp);
  * Tests a point/radius impact (bullet, slash, explosion) against live destructible props.
  * Deals damage, sets hurt_timer, transitions to dead corpse, and emits NtRing debris.
  */
+NtPropHitResult nt_world_props_damage_box(NtWorldProps *wp,
+    float x, float y, float half, uint32_t seed);
 NtPropHitResult nt_world_props_damage_circle(NtWorldProps *wp,
     float x, float y, float radius, int32_t damage, uint32_t seed);
+
+/* Centres of the live destructible props a beam (segment widened by radius) passes through, nearest the start first.
+   Laser/Collision_hitme, Lightning/Collision_hitme: a beam hurts every hitme it touches, props included. */
+size_t nt_world_props_beam_targets(const NtWorldProps *wp, float x0, float y0, float x1, float y1,
+    float radius, float out[][2], size_t max);
+
+/* Centres of the live props whose mask overlaps the box (Player/Collision_prop.gml pushes away from them). */
+size_t nt_world_props_touching_box(const NtWorldProps *wp, float l, float t, float r, float b,
+    float out[][2], size_t max);
 
 /* Returns true if a live solid non-destructible/large prop blocks (x, y, radius). */
 bool nt_world_props_blocks_circle(const NtWorldProps *wp,
@@ -121,6 +141,8 @@ void nt_world_props_on_terrain_destroyed(NtWorldProps *wp,
 
 /* Removes any spawned props within radius of (x, y) (e.g. to prevent overlapping chests). */
 void nt_world_props_clear_near(NtWorldProps *wp, float x, float y, float radius);
+/* The prop called name, created at (x, y) if the level lost it or never fit it. */
+NtWorldProp *nt_world_props_require(NtWorldProps *wp, const char *name, float x, float y);
 
 /* Removes TopPot/TopDecal within radius of PortalClear (GenCont/Destroy_0.gml:105-110, <= 20px). */
 void nt_world_props_clear_top_decals_near(NtWorldProps *wp, float x, float y, float radius);
@@ -147,6 +169,8 @@ void nt_world_props_populate_fixed_structures(NtWorldProps *wp,
  * Labs (6): spawns Server (90%) / Terminal (10%) on NT_CANDIDATE_SERVER corner cells
  * marked by scrMakeFloor.gml:297-302.
  */
+/* A burst of the area's Debris. */
+void nt_world_props_burst(NtWorldProps *wp, float x, float y, unsigned count, uint32_t seed);
 void nt_world_props_populate_vault_statues(NtWorldProps *wp,
     const uint16_t *sx, const uint16_t *sy, uint8_t count, float altar_x);
 void nt_world_props_populate_labs_servers(NtWorldProps *wp,

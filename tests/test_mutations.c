@@ -389,13 +389,14 @@ static void test_rev5_etapa_d_e_f_rads_and_all_25_ultras(void)
     nt_game_step(&g_game, inp);
     assert(g_game.rad == 0u); /* Blocked by horrornorad_ticks! */
 
-    /* 2. Etapas E-F: All 25 Ultra definitions valid, bilingual ES/EN <= 320 px, unique icons */
-    assert(NT_ULTRA_COUNT == 25u);
+    /* 2. Etapas E-F: All 29 Ultra definitions (Skeleton and Frog added) valid, bilingual ES/EN <= 320 px, unique icons */
+    assert(NT_ULTRA_COUNT == 29u);
     assert(nt_mutation_atlas.eg_skill_icon_count >= 35u);
     assert(nt_mutation_atlas.level_ultra_text_count >= 1u);
     for (i = 0; i < NT_ULTRA_COUNT; ++i) {
         const NtUltraData *u = &nt_ultra_data[i];
-        assert(u->race_id >= 1u && u->race_id <= 12u);
+        assert(u->race_id >= 1u && u->race_id <= 15u && u->race_id != 13u);
+        assert(u->eg_icon_frame < nt_mutation_atlas.eg_skill_icon_count);
         assert(u->ultra_num >= 1u && u->ultra_num <= 3u);
         assert(nt_ultra_find(u->race_id, u->ultra_num) == u);
         assert(strlen(u->name_en) <= 28u && strlen(u->name_es) <= 28u);
@@ -513,7 +514,10 @@ static void test_rev5_etapa_g_throne_butt_all_12(void)
         inp.ability_pressed = true; inp.ability_held = true;
         nt_game_step(&g_game, inp);
         inp.ability_pressed = false; inp.ability_held = false;
-        nt_game_step(&g_game, inp);
+        /* CrystalShield/Step_2: with Throne Butt releasing does not end the shield;
+           it runs until time >= 60 and then teleports (Other_11). */
+        for (t = 0; t < 60 && g_game.players[0].shield_active; ++t) nt_game_step(&g_game, inp);
+        assert(!g_game.players[0].shield_active);
         assert(pl->x > x0 + 32.0f); /* Teleported right along aim! */
     }
 
@@ -530,17 +534,17 @@ static void test_rev5_etapa_g_throne_butt_all_12(void)
         assert(g_game.shots_fired == s0 + 4u);
     }
 
-    /* 5. Rogue Throne Butt: Portal Strike launches 10 explosions instead of 5 */
+    /* 5. Rogue Throne Butt: still 5 explosions (PortalStrike/Create_0: ammo = 5); TB adds flames */
     nt_game_init(&g_game, 0x5704u);
     nt_game_set_level(&g_game, g_tiles, 16u, 16u, 8u, 8u);
     nt_game_set_character(&g_game, 12u);
     assert(nt_game_apply_mutation_direct(&g_game, NT_MUT_THRONE_BUTT));
     inp.aim_valid = true; inp.aim_degrees = 0.0f; inp.ability_held = true;
     nt_game_step(&g_game, inp);
-    assert(g_game.strikes[0].active && g_game.strikes[0].remaining == 10u);
+    assert(g_game.strikes[0].active && g_game.strikes[0].remaining == 5u);
     inp.ability_held = false;
 
-    /* 6. Horror Throne Butt: sustained beam heals +1 HP at tick 60 */
+    /* 6. Horror Throne Butt: the sustained beam heals 1 HP every 30 ticks */
     nt_game_init(&g_game, 0x5705u);
     nt_game_set_level(&g_game, g_tiles, 16u, 16u, 8u, 8u);
     nt_game_set_character(&g_game, 11u);
@@ -549,7 +553,7 @@ static void test_rev5_etapa_g_throne_butt_all_12(void)
     pl->hp = 4; g_game.rad = 100u;
     inp.ability_held = true;
     for (t = 0; t < 60; ++t) nt_game_step(&g_game, inp);
-    assert(pl->hp == 5);
+    assert(pl->hp == 6); /* healed at ticks 30 and 60 */
 }
 
 int main(void)

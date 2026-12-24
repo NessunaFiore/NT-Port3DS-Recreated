@@ -1,4 +1,5 @@
 #include "nt_character_data.h"
+#include "nt_enemy_data.h"
 #include "nt_gameplay.h"
 #include "nt_levelgen.h"
 #include "nt_secret_data.h"
@@ -41,11 +42,11 @@ static void test_secret_table_and_return_routes(void)
     assert(out_a == 106 && out_s == 2 && out_l == 1u);
     nt_game_resolve_next_stage(&g_game, 106, 3, 3, 1u, &out_a, &out_s, &out_l);
     assert(out_a == 0 && out_s == 1 && out_l == 2u);
-    /* 100 Vault restores saved last_area_id / last_subarea */
+    /* 100 Vault restores lastarea and then advances past it (CrownPickup/Destroy_0.gml:1-3) */
     g_game.last_area_id = 3;
     g_game.last_subarea = 2u;
     nt_game_resolve_next_stage(&g_game, 100, 1, 1, 0u, &out_a, &out_s, &out_l);
-    assert(out_a == 3 && out_s == 2 && out_l == 0u);
+    assert(out_a == 3 && out_s == 3 && out_l == 0u);
 }
 
 static void test_cursed_detour_and_yv_crib_roundtrip(void)
@@ -58,17 +59,90 @@ static void test_cursed_detour_and_yv_crib_roundtrip(void)
     nt_game_resolve_next_stage(&g_game, 3, 3, 3, 0u, &out_a, &out_s, &out_l);
     assert(out_a == 104 && out_s == 1 && out_l == 0u);
 
-    /* 2. Y.V. Ultra sets gocrib -> enters 107-1 -> returns to saved 5-2 with fromcrib=1 */
+    /* 2. Y.V. Ultra after 5-2 -> 107-1 -> the car returns to the pending 5-3 with fromcrib=1 */
     nt_game_init(&g_game, 0x1103u);
     nt_game_set_character(&g_game, NT_RACE_VENUZ);
     g_game.ultrapoints = 1u;
     assert(nt_game_begin_ultra_screen(&g_game));
     assert(nt_game_select_ultra_offer(&g_game, 0u));
     assert(g_game.gocrib == 1u);
+    { /* UltraIcon/Other_10: the ultra has its own voice (sndYVUltraA). */
+        bool heard = false;
+        uint16_t k;
+        for (k = 0u; k < g_game.sfx.count; ++k)
+            heard = heard || g_game.sfx.events[k].id == NT_SND_sndYVUltraA;
+        assert(heard);
+    }
     nt_game_resolve_next_stage(&g_game, 5, 2, 3, 0u, &out_a, &out_s, &out_l);
     assert(out_a == 107 && out_s == 1 && g_game.gocrib == 0u);
     nt_game_resolve_next_stage(&g_game, 107, 1, 1, 0u, &out_a, &out_s, &out_l);
-    assert(out_a == 5 && out_s == 2 && g_game.fromcrib == 1u);
+    assert(out_a == 5 && out_s == 3 && g_game.fromcrib == 1u);
+
+    /* Entering the Vault does not drop the Crib: it waits for the next exit. */
+    nt_game_init(&g_game, 0x1108u);
+    g_game.gocrib = 1u;
+    g_game.secret_portal_area = 100;
+    nt_game_resolve_next_stage(&g_game, 3, 2, 3, 0u, &out_a, &out_s, &out_l);
+    assert(out_a == 100 && g_game.gocrib == 1u);
+    nt_game_resolve_next_stage(&g_game, 100, 1, 1, 0u, &out_a, &out_s, &out_l);
+    assert(out_a == 107 && g_game.gocrib == 0u);
+    nt_game_resolve_next_stage(&g_game, 107, 1, 1, 0u, &out_a, &out_s, &out_l);
+    assert(out_a == 3 && out_s == 3);
+}
+
+static void test_oasis_event(void)
+{
+    static uint8_t tiles[32u * 32u];
+    NtGameInput inp = {0};
+    unsigned x, y, sub, k;
+    memset(tiles, NT_TILE_WALL, sizeof(tiles));
+    for (y = 1u; y < 31u; ++y)
+        for (x = 1u; x < 31u; ++x) tiles[y * 32u + x] = NT_TILE_FLOOR;
+    /* WantBoss/Step_0.gml:9-23: works in 1-1 and 1-2; a live rad chest blocks it. */
+    for (sub = 1u; sub <= 2u; ++sub) {
+        size_t chest;
+        nt_game_init(&g_game, 0x1110u + sub);
+        nt_game_set_level(&g_game, tiles, 32u, 32u, 4u, 4u);
+        g_game.debug_run_godmode = 1u;
+        g_game.current_area_id = 1;
+        g_game.current_subarea = (uint8_t)sub;
+        for (k = 0u; k < 4u; ++k)
+            (void)nt_game_spawn_enemy(&g_game, "Bandit", 320.0f + 32.0f * (float)k, 400.0f, k + 1u);
+        assert(nt_game_spawn_enemy(&g_game, "RadChest", 400.0f, 300.0f, 9u));
+        for (chest = 0u; chest < NT_GAME_ENEMY_CAPACITY; ++chest)
+            if (g_game.enemy_used[chest] && strcmp(g_game.enemy_storage[chest].source->name, "RadChest") == 0)
+                break;
+        assert(chest < NT_GAME_ENEMY_CAPACITY);
+        g_game.want_boss_active = 1u;
+        g_game.want_boss_count = 1u;
+        g_game.want_boss_timer = 120u;
+        g_game.want_boss_initial_enemies = (uint16_t)nt_game_live_enemies(&g_game);
+        g_game.opened_chest_count = 1u;
+        nt_game_step(&g_game, inp);
+        assert(g_game.can_oasis == 0u && nt_game_live_bosses(&g_game) == 0u);
+        (void)nt_game_damage_enemy(&g_game, g_game.enemy_storage[chest].entity, 9999.0f, 0.0f, 0.0f);
+        g_game.want_boss_initial_enemies = (uint16_t)nt_game_live_enemies(&g_game);
+        nt_game_step(&g_game, inp);
+        assert(g_game.can_oasis == 1u && nt_game_live_bosses(&g_game) == 1u);
+        /* BanditBoss/Destroy_0.gml:13-22: every enemy dies and the portal leads to 101. */
+        assert(nt_game_live_enemies(&g_game) > 0u);
+        assert(nt_game_damage_boss(&g_game, 0u, 9999.0f));
+        assert(nt_game_live_enemies(&g_game) == 0u);
+        assert(g_game.secret_portal_area == 101 && g_game.portal_active);
+    }
+}
+
+static void test_crib_car_exit(void)
+{
+    const NtEntity *pl;
+    nt_game_init(&g_game, 0x1120u);
+    pl = nt_game_player(&g_game);
+    assert(pl != NULL);
+    assert(!nt_game_leave_crib_by_car(&g_game, pl->x, pl->y)); /* only inside the Crib */
+    g_game.current_area_id = 107;
+    assert(!nt_game_leave_crib_by_car(&g_game, pl->x + 100.0f, pl->y));
+    assert(nt_game_leave_crib_by_car(&g_game, pl->x + 8.0f, pl->y));
+    assert(g_game.portal_active);
 }
 
 static void test_debug_event_room_all_8_events(void)
@@ -98,7 +172,14 @@ static void test_etapa_c_van_boarding_cuz_and_events(void)
     nt_game_init(&g_game, 0x1105u);
     assert(nt_game_debug_event_room_start(&g_game, NT_SEVENT_VAN_BOARDING, 0x1105u));
     assert(nt_game_debug_event_trigger(&g_game));
-    for (t = 0u; t < 45u; ++t) nt_game_step(&g_game, inp);
+    /* The Van only exists once VanSpawn finishes (alarm0 50 + alarm1 12), then it parks. */
+    assert(nt_game_active_boss(&g_game) == NULL);
+    for (t = 0u; t < 200u; ++t) {
+        const NtGameBoss *parked = nt_game_active_boss(&g_game);
+        if (parked && parked->phase == 2u) break;
+        nt_game_step(&g_game, inp);
+    }
+    assert(t >= 62u && t < 200u);
     pl = nt_game_player(&g_game);
     assert(pl != NULL);
     /* Move player next to open Van */
@@ -106,6 +187,14 @@ static void test_etapa_c_van_boarding_cuz_and_events(void)
         NtEntity *pl_mut = nt_entity_get(&g_game.entities, g_game.player);
         const NtGameBoss *vb = nt_game_active_boss(&g_game);
         assert(vb != NULL && vb->boss_id == NT_BOSS_VAN && vb->phase == 2u);
+        /* Van/Create_0: the parked van keeps its side when the player walks past it */
+        {
+            const uint8_t side = vb->facing_right;
+            pl_mut->x = vb->x + (side ? -30.0f : 30.0f);
+            pl_mut->y = vb->y;
+            nt_game_step(&g_game, inp);
+            assert(vb->facing_right == side);
+        }
         pl_mut->x = vb->x;
         pl_mut->y = vb->y + 12.0f;
     }
@@ -126,6 +215,12 @@ static void test_etapa_c_van_boarding_cuz_and_events(void)
         assert(g_game.cuz_active == 1u && g_game.cuz_crying == 0u);
         nt_game_trigger_secret_event(&g_game, NT_SEVENT_VENUZ_TV, 160.0f, 160.0f);
         assert(g_game.cuz_crying == 1u);
+        /* VenuzCouch/Create_0.gml: seated on the couch; Y.V.'s horn makes him celebrate. */
+        g_game.player_race_id = NT_RACE_VENUZ;
+        nt_game_seat_cuz(&g_game, 500.0f, 600.0f);
+        assert(g_game.cuz_x == 488.0f && g_game.cuz_y == 600.0f && !g_game.cuz_mirrored);
+        nt_game_press_horn(&g_game);
+        assert(g_game.cuz_state == NT_CUZ_HORN);
     }
 
     /* 3. IceFlower removes Last Wish, grants +1 skillpoint, opens 105 Jungle portal */
@@ -200,7 +295,7 @@ static void test_etapa_d_e_f_secret_invariants_and_last(void)
 
     /* Etapa E: Vault (100) starts with 0 enemies (GenCont/Alarm_2.gml:7-10); Cursed Caves (104) L1 spawns HyperCrystal */
     {
-        NtLevelGenConfig cfg = { 64u, 64u, 100, 1u, 0u, 0xE100u };
+        NtLevelGenConfig cfg = { 64u, 64u, 100, 1u, 0u, 0xE100u, 0u };
         NtLevelGenResult res;
         nt_game_init(&g_game, 0xE100u);
         assert(nt_levelgen_generate(&cfg, tiles, 64u * 64u, flags, 64u * 64u, makers, 64u, &res));
@@ -210,7 +305,7 @@ static void test_etapa_d_e_f_secret_invariants_and_last(void)
     }
 
     {
-        NtLevelGenConfig cfg = { 64u, 64u, 104, 1u, 1u, 0xE104u };
+        NtLevelGenConfig cfg = { 64u, 64u, 104, 1u, 1u, 0xE104u, 0u };
         NtLevelGenResult res;
         nt_game_init(&g_game, 0xE104u);
         assert(nt_levelgen_generate(&cfg, tiles, 64u * 64u, flags, 64u * 64u, makers, 64u, &res));
@@ -221,18 +316,38 @@ static void test_etapa_d_e_f_secret_invariants_and_last(void)
 
     /* Etapa F: HQ (106-3) spawns secret boss Last (1100*(1+1/3)=1467 HP in L1), attacks, spawns BigPortal on death! */
     {
-        NtLevelGenConfig cfg = { 64u, 64u, 106, 3u, 1u, 0xF106u };
+        NtLevelGenConfig cfg = { 64u, 64u, 106, 3u, 1u, 0xF106u, 0u };
         NtLevelGenResult res;
         nt_game_init(&g_game, 0xF106u);
         assert(nt_levelgen_generate(&cfg, tiles, 64u * 64u, flags, 64u * 64u, makers, 64u, &res));
         nt_game_set_level(&g_game, tiles, 64u, 64u, res.start_x, res.start_y);
         assert(nt_game_spawn_area_population(&g_game, flags, 64u * 64u, 64u, 106, 3u, 3u, 1u, 0xF106u));
+        /* LastIntro/Destroy_0.gml:7: Last only appears when the desk breaks (the old
+           check expected him at level start, which the GML never does). */
+        assert(nt_game_active_boss(&g_game) == NULL && g_game.desk_pending);
+        {   /* GenCont/Alarm_1.gml:88-93: a Mansion WeaponChest is gold. */
+            static NtGame mansion;
+            static uint8_t marks[64u * 64u];
+            size_t m;
+            bool gold = false;
+            nt_game_init(&mansion, 11u);
+            nt_game_set_level(&mansion, tiles, 64u, 64u, res.start_x, res.start_y);
+            for (m = 0; m < 64u * 64u; ++m)
+                marks[m] = tiles[m] == NT_TILE_FLOOR ? NT_CANDIDATE_CHEST | NT_CANDIDATE_MARK_WEAPON : 0u;
+            (void)nt_game_spawn_level_chests(&mansion, marks, 64u * 64u, 103u, 1u, 1u, 0u, 3u);
+            for (m = 0; m < NT_GAME_PICKUP_CAPACITY; ++m)
+                if (mansion.pickup_used[m] && mansion.pickup_storage[m].type == NT_PICKUP_GOLD_CHEST) gold = true;
+            assert(gold);
+        }
+        nt_game_break_desk(&g_game);
         assert(nt_game_active_boss(&g_game) != NULL && nt_game_active_boss(&g_game)->boss_id == NT_BOSS_LAST);
-        assert(nt_game_active_boss(&g_game)->max_hp == 1467);
+        assert(nt_game_active_boss(&g_game)->max_hp == 1540); /* 1100 * (1+1/3) * (1+1/20) */
         for (s = 0u; s < 90u; ++s) nt_game_step(&g_game, inp);
         assert(nt_game_damage_boss(&g_game, 0u, 2000.0f));
         assert(nt_game_live_bosses(&g_game) == 0u);
-        assert(nt_game_live_portals(&g_game) >= 1u); /* BigPortal to next loop! */
+        /* Last/Destroy_0 -> LastDie: the run is won, no portal opens. */
+        assert(nt_game_live_portals(&g_game) == 0u);
+        assert(g_game.win_state == NT_WIN_LASTDIE && g_game.win_kind == NT_WIN_CAPTAIN);
     }
 }
 
@@ -243,5 +358,7 @@ int main(void)
     test_debug_event_room_all_8_events();
     test_etapa_c_van_boarding_cuz_and_events();
     test_etapa_d_e_f_secret_invariants_and_last();
+    test_oasis_event();
+    test_crib_car_exit();
     return 0;
 }

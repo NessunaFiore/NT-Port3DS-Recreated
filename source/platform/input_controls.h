@@ -20,6 +20,7 @@ static const NtControlBinding NT_CONTROL_TABLE[] = {
  *   SELECT (release, no combo) = Pause, START = Menu,
  *   PAUSE + D-Pad Left/Right = Auto-Aim 0%..100% (10% steps, default 0% OFF),
  *   Touch / Circle Pad Pro / New 3DS C-Stick = Aim, Pad/D-Pad = Move.
+ *   X = Y.V. airhorn (also in Debug Run while in Y.V.'s Crib).
  *   Area/subarea/seed/stress debug shortcuts are disabled.
  * In Debug Run (godmode + infinite ammo):
  *   A = Fire, B = Pickup, Y = Swap, L/ZL = Active Skill, R = Cycle 121 weapons,
@@ -27,7 +28,7 @@ static const NtControlBinding NT_CONTROL_TABLE[] = {
  *   SELECT+B = Cycle character, SELECT+A = Level Up + Mutation Screen,
  *   SELECT+X = Grant next mutation, SELECT+LEFT = Remove last mutation,
  *   SELECT+RIGHT = Cycle Ultra (0..2/3), SELECT+UP = Spawn Rad source,
- *   SELECT+DOWN = Trajectory Test Scene (Bolt Marrow / Seeker / Disc),
+ *   SELECT+DOWN = Ability Room, press again for Trajectory Test Scene,
  *   SELECT (release, no combo) = Pause, START = Menu.
  * In Enemy Debug Map:
  *   R/L change enemy cell, X resets cell, B returns to menu, A fires.

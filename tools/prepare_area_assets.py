@@ -10,14 +10,10 @@ from pathlib import Path
 
 PORT_DIR = Path(__file__).resolve().parents[1]
 WORKSPACE = PORT_DIR.parent
-REPO = WORKSPACE / "nt-recreated-public"
+REPO = PORT_DIR / "ref"
 MACROS = REPO / "scripts/macros_general/macros_general.gml"
 SPRITES = REPO / "sprites"
-SPRITES_V100_FALLBACKS = [
-    WORKSPACE / "nt-recreated-public-rewrite/AQUI LOS SPRITES Y SONIDOS DE V100/sprites",
-    WORKSPACE / "nt-recreated-public-rewrite/sprites",
-    WORKSPACE / "nt-recreated-public-rewrite/nt-recreated-public-rewrite/sprites",
-]
+SPRITES_V100_FALLBACKS = []  # everything comes from ref/sprites
 OUT_SPRITES = PORT_DIR / "gfx/nt3ds_area_sprites"
 OUT_GFX = PORT_DIR / "gfx"
 OUT_HEADER = PORT_DIR / "include/nt_area_atlases.h"
@@ -125,7 +121,7 @@ SPAWN_ALIAS = {
 }
 
 AREA_EXTRA_ENEMIES = {
-    1: ["GoldScorpion", "RadMaggot", "Barrel", "RadChest", "RadChestBig", "RadMaggotChest"],
+    1: ["GoldScorpion", "RadMaggot", "Barrel", "RadChest", "RadChestBig", "RadMaggotChest", "HostileHorror", "TutorialTarget"],
     2: ["FastRat", "RatkingRage", "SuperFrog", "FrogEgg", "ToxicBarrel", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
     3: ["SnowBotRedCar", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
     4: ["Gator", "RadChest", "RadMaggotChest", "RadMaggot", "Maggot"],
@@ -147,6 +143,7 @@ ENEMY_SPRITE_OVERRIDES = {
         "walk": "sprSnowBotCarWalk",
         "hurt": "sprSnowBotCarHurt",
         "fire": "sprSnowBotCarThrow",
+        "extra": "sprSnowBotCarLift",
     },
     "SnowBotRedCar": {
         "idle": "sprSnowBotRedCarIdle",
@@ -154,6 +151,7 @@ ENEMY_SPRITE_OVERRIDES = {
         "hurt": "sprSnowBotRedCarHurt",
         "dead": "sprSnowBotDead",
         "fire": "sprSnowBotRedCarThrow",
+        "extra": "sprSnowBotRedCarLift",
     },
     "SnowTank": {
         "tell": "sprSnowTankExplode",
@@ -168,15 +166,19 @@ ENEMY_SPRITE_OVERRIDES = {
     "DogGuardian": {
         "fire": "sprDogGuardianCharge",
         "tell": "sprDogGuardianJumpUp",
+        "extra": "sprDogGuardianLand",
     },
     "Guardian": {
         "tell": "sprGuardianDisappear",
+        "extra": "sprGuardianAppear",
     },
     "CrownGuardian": {
         "tell": "sprGuardianDisappear",
+        "extra": "sprGuardianAppear",
     },
     "ExploGuardian": {
         "tell": "sprExploGuardianCharge",
+        "extra": "sprExploGuardianChargeHurt",
     },
     "Turret": {
         "idle": "sprTurretIdle",
@@ -244,7 +246,7 @@ def area_enemy_objects(area_id: int, area_macro: str) -> list[str]:
             continue
         if "bossenemy" in chain:
             continue
-        if "enemy" in chain or name in ENEMY_SPRITE_OVERRIDES or name in ("Barrel", "GoldBarrel", "ToxicBarrel", "RadChest", "RadChestBig", "RadMaggotChest", "SnowMan", "WaterMine"):
+        if "enemy" in chain or name in ENEMY_SPRITE_OVERRIDES or name in ("Barrel", "GoldBarrel", "ToxicBarrel", "RadChest", "RadChestBig", "RadMaggotChest", "SnowMan", "WaterMine", "TutorialTarget"):
             filtered.append(name)
     return filtered
 
@@ -278,6 +280,26 @@ def enemy_animation_sprites(enemy_name: str) -> dict[str, str]:
     return result
 
 
+EXTRA_FRAMES: list[Path] = []
+EXTRA_SLOTS: dict[str, tuple[int, int]] = {}
+
+
+def pack_extra(sprite_name: str) -> tuple[int, int]:
+    """Add a sprite to the shared nt3ds_extra atlas once; returns (first frame, count)."""
+    if sprite_name not in EXTRA_SLOTS:
+        paths, _reason = png_frames(sprite_name)
+        if not paths:
+            paths = [OUT_SPRITES / f"extra_{sprite_name}_placeholder.png"]
+            placeholder(paths[0], len(sprite_name))
+        EXTRA_SLOTS[sprite_name] = (len(EXTRA_FRAMES), len(paths))
+        for index, src in enumerate(paths):
+            dest = OUT_SPRITES / f"extra_{sprite_name}_{index}.png"
+            if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                dest.write_bytes(src.read_bytes())
+            EXTRA_FRAMES.append(dest)
+    return EXTRA_SLOTS[sprite_name]
+
+
 def pack_enemy_entry(area_id: int, enemy_name: str, frames: list[Path],
                      enemy_missing: list[tuple[str, str, str, str]]) -> dict:
     entry: dict = {"name": enemy_name}
@@ -291,6 +313,10 @@ def pack_enemy_entry(area_id: int, enemy_name: str, frames: list[Path],
             "dead": "sprSnowBanditDead",
         }
     for animation, sprite_name in anim_map.items():
+        if animation == "extra":
+            entry["extra_frame"], entry["extra_count"] = pack_extra(sprite_name)
+            entry["extra_origin"] = sprite_origin(sprite_name)
+            continue
         paths, reason = png_frames(sprite_name)
         if not paths:
             paths = [OUT_SPRITES / f"area_{area_id}_enemy_{enemy_name}_{animation}_placeholder.png"]
@@ -317,6 +343,9 @@ def format_enemy_struct_literal(enemy: dict) -> str:
     for animation in ("idle", "walk", "hurt", "dead", "fire", "tell"):
         origin = enemy.get(f"{animation}_origin", (0, 0))
         vals.extend(origin)
+    # "extra" (appear / land / car lift / charge hurt) goes last in NtEnemyAtlasSprite.
+    vals.extend((enemy.get("extra_frame", 0), enemy.get("extra_count", 0)))
+    vals.extend(enemy.get("extra_origin", (0, 0)))
     return f'{{"{enemy["name"]}", ' + ", ".join(map(str, vals)) + "}"
 
 
@@ -376,9 +405,10 @@ def main() -> None:
         ("SmallGenerator",       "sprSmallGenerator",       "sprSmallGeneratorHurt",   "sprSmallGeneratorDead",   (7,)),
         ("ThroneStatue",         "sprThroneStatue",         "sprThroneStatue",         "sprThroneStatueDead",     (7,)),
         ("BigGeneratorInactive", "sprBigGeneratorInactive", "sprBigGeneratorInactive", "sprBigGeneratorDead",     (7,)),
+        ("BigGenerator",         "sprBigGenerator",         "sprBigGeneratorHurt",     "sprBigGeneratorDead",     (7,)),
         ("Torch",                "sprTorch",                "sprTorchHurt",            "sprTorchDead",            (100,)),
         ("CrownPed",             "sprCrownPedIdle",         "sprCrownPedIdle",         "sprCrownPedIdle",         (100,)),
-        ("VaultStatue",          "sprVaultStatue",          "sprVaultStatue",          "sprVaultStatue",          (100,)),
+        ("VaultStatue",          "sprVaultStatue",          "sprVaultStatueHurt",      "sprVaultStatueDead",      (100,)),
         ("ProtoChest",           "sprProtoChest",           "sprProtoChest",           "sprProtoChestOpen",       (100,)),
         ("Anchor",               "sprAnchor",               "sprAnchorHurt",           "sprAnchorDead",           (101,)),
         ("WaterPlant",           "sprWaterPlant",           "sprWaterPlantHurt",       "sprWaterPlantDead",       (101,)),
@@ -389,10 +419,13 @@ def main() -> None:
         ("MoneyPile",            "sprMoneyPile",            "sprMoneyPileHurt",        "sprMoneyPileDead",        (103, 107)),
         ("YVStatue",             "sprYVStatue",             "sprYVStatueHurt",         "sprYVStatueDead",         (103,)),
         ("GoldBarrel",           "sprGoldBarrel",           "sprGoldBarrelHurt",       "sprGoldBarrelDead",       (103,)),
+        ("IceFlower",            "sprIceFlowerIdle",        "sprIceFlowerHurt",        "sprIceFlowerDead",        (5,)),
         ("BigFlower",            "sprBigFlowerIdle",        "sprBigFlowerHurt",        "sprBigFlowerDead",        (105,)),
         ("Bush",                 "sprBushIdle",             "sprBushHurt",             "sprBushDead",             (105,)),
         ("PlantPot",             "sprPlantPotIdle",         "sprPlantPotHurt",         "sprPlantPotDead",         (106,)),
         ("CarVenusFixed",        "sprVenusCarFixed",        "sprVenusCarFixedHurt",    "sprScorchmark",           (107,)),
+        ("LastIntro",            "sprDeskIdle",             "sprDeskIdle",             "sprDeskDead",             (106,)),
+        ("BigTV",                "sprBigTVOff",             "sprBigTVDead",            "sprBigTVDead",            (106,)),
         ("VenuzTV",              "sprVenuzTV",              "sprVenuzTVHurt",          "sprVenuzTVDead",          (107,)),
         ("VenuzCouch",           "sprVenuzCouch",           "sprVenuzCouch",           "sprVenuzCouchDead",       (107,)),
     ]
@@ -794,20 +827,25 @@ def main() -> None:
         # Pack area-specific enemy ability sprites only into their home area atlases
         # so large atlases (e.g. Area 5 Frozen City) stay comfortably within 1024x1024.
         area_specific_fx = []
+        if area_id in (1, 2, 3, 5):
+            area_specific_fx.extend((("ground_flame", "sprGroundFlame"),
+                                     ("ground_flame_out", "sprGroundFlameDisappear")))
         if area_id == 2:
-            area_specific_fx.extend((("toxic_gas", "sprToxicGas"), ("flak_bullet", "sprEFlak")))
+            area_specific_fx.append(("flak_bullet", "sprEFlak"))
         if area_id == 4:
-            area_specific_fx.append(("enemy_lightning", "sprLightning"))
-        if area_id == 6:
-            area_specific_fx.extend((("necro_gun", "sprNecrogun"), ("revive_circle", "sprNecroReviveArea")))
+            area_specific_fx.append(("enemy_lightning", "sprEnemyLightning"))
+        if area_id in (5, 6):
+            area_specific_fx.append(("revive_circle", "sprNecroReviveArea"))
         if area_id == 3:
             area_specific_fx.extend((("raven_lift", "sprRavenLift"), ("raven_fly", "sprRavenFly"), ("raven_land", "sprRavenLand"), ("trap_fire", "sprTrapFire")))
         if area_id in (0, 7, 100, 106):
-            area_specific_fx.extend((("popo_explo", "sprPopoExplo"), ("idpd_portal", "sprIDPDPortalCharge"), ("idpd_portal_close", "sprIDPDPortalClose")))
+            area_specific_fx.extend((("idpd_portal", "sprIDPDPortalCharge"), ("idpd_portal_close", "sprIDPDPortalClose")))
         if area_id == 100:
             area_specific_fx.append(("big_guardian_bullet", "sprBigGuardianBullet"))
         if area_id == 106:
-            area_specific_fx.extend((("popo_freak_gun", "sprPopoFreakGun"), ("inspector_control", "sprInspectorControl")))
+            area_specific_fx.extend((("inspector_control", "sprInspectorControl"),))
+        # Toxic grenades, bolts and barrels leave it in any area.
+        area_specific_fx.append(("toxic_gas", "sprToxicGas"))
         area_specific_fx.extend((("health_bar", "sprHealthBar"), ("health_fill", "sprHealthFill")))
         if area_id != 5:
             area_specific_fx.append(("exploder_explo", "sprExploderExplo"))
@@ -830,7 +868,8 @@ def main() -> None:
         row["enemy_entries"] = enemy_entries
         atlas_name = f"nt3ds_area_{area_id}.t3s"
         atlas_path = OUT_GFX / atlas_name
-        text = ("--atlas -f rgba4444 -z auto\n" +
+        # rgba5551: same size as rgba4444, closer to the GML colours; these frames have no partial alpha.
+        text = ("--atlas -f rgba5551 -z auto\n" +
                 "\n".join(f"nt3ds_area_sprites/{path.name}" for path in frames) + "\n")
         if not atlas_path.is_file() or atlas_path.read_text(encoding="utf-8") != text:
             atlas_path.write_text(text, encoding="utf-8", newline="\n")
@@ -838,7 +877,7 @@ def main() -> None:
         if split_world:
             world_atlas_name = f"nt3ds_world_{area_id}.t3s"
             world_atlas_path = OUT_GFX / world_atlas_name
-            wtext = ("--atlas -f rgba4444 -z auto\n" +
+            wtext = ("--atlas -f rgba5551 -z auto\n" +
                      "\n".join(f"nt3ds_area_sprites/{path.name}" for path in world_frames) + "\n")
             if not world_atlas_path.is_file() or world_atlas_path.read_text(encoding="utf-8") != wtext:
                 world_atlas_path.write_text(wtext, encoding="utf-8", newline="\n")
@@ -848,7 +887,7 @@ def main() -> None:
     # Build shared playable character animation atlas (all 12 mutants: Idle/Walk/Hurt/Dead)
     char_frames: list[Path] = []
     char_entries: list[dict] = []
-    for race_id in range(1, 13):
+    for race_id in (*range(1, 13), 14, 15):  # 14 Skeleton, 15 Frog
         ce: dict = {"race_id": race_id}
         for state_key, suffix in (("idle", "Idle"), ("walk", "Walk"), ("hurt", "Hurt"), ("dead", "Dead")):
             spr_name = f"sprMutant{race_id}{suffix}"
@@ -866,6 +905,65 @@ def main() -> None:
                     dest.write_bytes(src.read_bytes())
                 char_frames.append(dest)
         char_entries.append(ce)
+    # B skins in their own atlas: 12 trimmed portraits, then the animations (race_id + 16).
+    from PIL import Image as _Skin
+    skin_frames: list[Path] = []
+    portraits, _ = png_frames("sprBigPortrait")
+    for race_id in range(1, 13):
+        dest = OUT_SPRITES / f"skin_portrait_{race_id}.png"
+        sub = (race_id - 1) * 2 + 1  # scr_race_get_skin_subimage
+        if sub < len(portraits):
+            art = _Skin.open(portraits[sub]).convert("RGBA")
+            art.crop(art.getchannel("A").getbbox()).save(dest)
+        else:
+            placeholder(dest, race_id + 500)
+            missing.append(("sprBigPortrait", f"missing frame {sub}"))
+        skin_frames.append(dest)
+    for race_id in range(1, 13):  # the B skins: race_id + 16
+        ce = {"race_id": race_id + 16}
+        for state_key, suffix in (("idle", "Idle"), ("walk", "Walk"), ("hurt", "Hurt"), ("dead", "Dead")):
+            spr_name = f"sprMutant{race_id}B{suffix}"
+            paths, reason = png_frames(spr_name)
+            if not paths:  # Chicken has no B death animation
+                spr_name = f"sprMutant{race_id}{suffix}"
+                paths, reason = png_frames(spr_name)
+            if not paths:
+                paths = [OUT_SPRITES / f"skin_{race_id}_{state_key}_placeholder.png"]
+                placeholder(paths[0], race_id * 17 + len(state_key))
+                missing.append((spr_name, reason or "missing skin sprite"))
+            ce[f"{state_key}_frame"] = len(skin_frames)
+            ce[f"{state_key}_count"] = len(paths)
+            ce[f"{state_key}_origin"] = sprite_origin(spr_name)
+            for idx, src in enumerate(paths):
+                dest = OUT_SPRITES / f"skin_{race_id}_{state_key}_{idx}.png"
+                if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                    dest.write_bytes(src.read_bytes())
+                skin_frames.append(dest)
+        char_entries.append(ce)
+    # Player/Other_4.gml: in the Frozen City Rebel B wears sprMutant10C (hood up); race_id 10 + 32.
+    ce = {"race_id": 10 + 32}
+    for state_key, suffix in (("idle", "Idle"), ("walk", "Walk"), ("hurt", "Hurt"), ("dead", "Dead")):
+        spr_name = f"sprMutant10C{suffix}"
+        paths, reason = png_frames(spr_name)
+        if not paths:
+            paths = [OUT_SPRITES / f"skin_hood_{state_key}_placeholder.png"]
+            placeholder(paths[0], 793 + len(state_key))
+            missing.append((spr_name, reason or "missing hooded Rebel sprite"))
+        ce[f"{state_key}_frame"] = len(skin_frames)
+        ce[f"{state_key}_count"] = len(paths)
+        ce[f"{state_key}_origin"] = sprite_origin(spr_name)
+        for idx, src in enumerate(paths):
+            dest = OUT_SPRITES / f"skin_hood_{state_key}_{idx}.png"
+            if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                dest.write_bytes(src.read_bytes())
+            skin_frames.append(dest)
+    char_entries.append(ce)
+    (OUT_GFX / "nt3ds_skins.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{p.name}" for p in skin_frames) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_skins.t3s")
     # Pack original GML sprCrosshair (TopCont/Draw_0.gml:66) into shared characters atlas
     ch_paths, ch_reason = png_frames("sprCrosshair")
     ch_frame = len(char_frames)
@@ -950,8 +1048,19 @@ def main() -> None:
         ("PopoPortal",  "sprPopoPortal",       "sprPopoPortal",       "sprPopoPortalDisappear"),
         ("ProtoPortal", "sprProtoPortal",      "sprProtoPortal",      "sprProtoPortalDisappear"),
         ("BigPortal",   "sprBigPortalSpawn",   "sprBigPortal",        "sprBigPortalDisappear"),
-        ("IDPDSpawn",   "sprIDPDPortalCharge", "sprIDPDPortalCharge", "sprIDPDPortalClose"),
+        ("IDPDSpawn",   "sprIDPDPortalStart",  "sprIDPDPortalCharge", "sprIDPDPortalClose"),
         ("VanSpawn",    "sprVanPortalStart",   "sprVanPortalStart",   "sprVanPortalClose"),
+        # PortalL sparks (objects/PortalL): looked up by name, only the idle range is drawn.
+        *[(f"PortalL{n}", f"sprPortalL{n}", f"sprPortalL{n}", f"sprPortalL{n}") for n in range(1, 6)],
+        # Loading spiral extras (SpiralCont): lightning and area debris. The tunnel is geometry.
+        ("PortalLightning", "sprPortalLightning", "sprPortalLightning", "sprPortalLightning"),
+        ("Dust", "sprDust", "sprDust", "sprDust"),
+        # Area ambience (objects/BackCont/Alarm_0.gml).
+        *[(n, f"spr{n}", f"spr{n}", f"spr{n}") for n in (
+            "Wind", "WindNight", "SnowFlake", "RainDrop", "RainSplash", "Drip", "CheeseDrip",
+            "CaveSparkle")],
+        *[(f"Debris{n}", f"sprDebris{n}", f"sprDebris{n}", f"sprDebris{n}")
+          for n in (*range(0, 8), *range(100, 108))],
     ]
     portal_frames: list[Path] = []
     portal_cache: dict[str, tuple[int, int]] = {}
@@ -993,6 +1102,332 @@ def main() -> None:
         encoding="utf-8", newline="\n"
     )
     atlases.append("nt3ds_portals.t3s")
+
+    # Character select campfire (scripts/scrCampfireMenuCreate:135-162). Per race id:
+    # idle = MenuSelected, spawn = MenuSelect (stand up), disappear = MenuDeselect; Sit = Menu.
+    camp_frames: list[Path] = []
+    camp_cache: dict[str, tuple[int, int]] = {}
+    camp_entries: list[dict] = []
+
+    def pack_camp(spr_name: str) -> tuple[int, int]:
+        if spr_name not in camp_cache:
+            paths, reason = png_frames(spr_name)
+            start = len(camp_frames)
+            if not paths:
+                dest = OUT_SPRITES / f"camp_{spr_name}_0.png"
+                placeholder(dest, start + 700)
+                paths = [dest]
+                missing.append((spr_name, reason or "missing campfire sprite"))
+            from PIL import Image
+            ox, oy = sprite_origin(spr_name)
+            for fi, src in enumerate(paths):
+                dest = OUT_SPRITES / f"camp_{spr_name}_{fi}.png"
+                # The campfire draws every frame by its centre: pad so the sprite's origin is that centre
+                # (Eyes is 72x32 with its origin at 16,18 and sat 20 px into the fire without this).
+                with Image.open(src) as opened:
+                    im = opened.convert("RGBA")
+                half_w, half_h = max(ox, im.width - ox), max(oy, im.height - oy)
+                if (ox, oy) != (0, 0) and (half_w * 2, half_h * 2) != im.size:
+                    padded = Image.new("RGBA", (half_w * 2, half_h * 2), (0, 0, 0, 0))
+                    padded.paste(im, (half_w - ox, half_h - oy))
+                    padded.save(dest)
+                elif not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                    dest.write_bytes(src.read_bytes())
+                camp_frames.append(dest)
+            camp_cache[spr_name] = (start, len(paths))
+        return camp_cache[spr_name]
+
+    camp_specs = [("Campfire", "sprCampfire", "sprCampfire", "sprCampfire")]
+    for race, mutant in enumerate(("Fish", "Crystal", "Eyes", "Melting", "Plant", "Venuz",
+                                   "Steroids", "Robot", "Chicken", "Rebel", "Horror", "Rogue"), 1):
+        camp_specs.append((f"Stand{race}", f"spr{mutant}MenuSelect", f"spr{mutant}MenuSelected",
+                           f"spr{mutant}MenuDeselect"))
+        camp_specs.append((f"Sit{race}", f"spr{mutant}Menu", f"spr{mutant}Menu", f"spr{mutant}Menu"))
+    camp_specs.append(("TV", "sprTV", "sprTV", "sprTV"))
+    camp_specs.append(("TVScreen", "sprTV1A", "sprTV1A", "sprTV1A"))
+    camp_specs.append(("TVPause", "sprTVPause", "sprTVPause", "sprTVPause"))
+    camp_specs.append(("Log", "sprLogMenu", "sprLogMenu", "sprLogMenu"))  # LogMenu: Fish sits on it
+    for cname, c_spawn, c_idle, c_dis in camp_specs:
+        sf, sc = pack_camp(c_spawn)
+        id_f, id_c = pack_camp(c_idle)
+        df, dc = pack_camp(c_dis)
+        camp_entries.append({"name": cname, "spawn_frame": sf, "spawn_count": sc,
+                             "idle_frame": id_f, "idle_count": id_c,
+                             "disappear_frame": df, "disappear_count": dc})
+    (OUT_GFX / "nt3ds_campfire.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{p.name}" for p in camp_frames) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_campfire.t3s")
+
+    # Opening screens and main menu. Frame order: Vlambeer art, 8 logo frames,
+    # 5 main menu buttons, 4 button splats.
+    title_frames = []
+    for sprite_name, count in (("sprVlambeer", 1), ("sprLogo", 8),
+                               ("sprMainMenuButtons", 5), ("sprMainMenuSplat", 4)):
+        frames = png_frames(sprite_name)[0]
+        if len(frames) < count:
+            missing.append((sprite_name, "missing title sprite"))
+            continue
+        for index, src in enumerate(frames[:count]):
+            dest = OUT_SPRITES / f"title_{sprite_name}_{index}.png"
+            if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                dest.write_bytes(src.read_bytes())
+            title_frames.append(dest.name)
+    (OUT_GFX / "nt3ds_title.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{n}" for n in title_frames) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_title.t3s")
+
+    # Big brush font, logo glow and pause icons. Frame order: 75 glyphs, sprLogoGlow,
+    # sprKillsIcon, sprMapDot, sprMapCrown, sprScoreSplat, sprMapIcon for races 1..12.
+    # The .yy lists the frames in order.
+    def complete_frames(sprite_name: str) -> list[Path]:
+        folder = SPRITES / sprite_name
+        metadata = folder / f"{sprite_name}.yy"
+        if not metadata.is_file():
+            return png_frames(sprite_name)[0]
+        block = re.search(r'"frames"\s*:\s*\[(.*?)\]\s*,\s*"gridX"',
+                          metadata.read_text(encoding="utf-8-sig"), re.S)
+        paths = [folder / f"{n}.png" for n in
+                 re.findall(r'"name"\s*:\s*"([^"]+)"', block.group(1) if block else "")]
+        return paths if paths and all(x.is_file() for x in paths) else png_frames(sprite_name)[0]
+
+    ui_sources: list[Path] = []
+    for sprite_name, indices in (("sprBigNameFont", range(75)), ("sprLogoGlow", [0]),
+                                 ("sprKillsIcon", [0]), ("sprMapDot", [0]),
+                                 ("sprMapCrown", [0]), ("sprScoreSplat", [2]),
+                                 ("sprMapIcon", [r * 2 for r in range(12)]),
+                                 ("sprCharSelect", [0]), ("sprBackButton", range(6)),
+                                 ("sprGoButton", range(6)), ("sprOptionSlider", range(2)),
+                                 ("sprSliderEnd", [0]), ("sprExplosion", [2]), ("sprPopoExplo", [2]),
+                                 ("sprToxicGas", [0]), ("sprDisc", [0]), ("sprBloodHammer", [0]),
+                                 ("sprMainMenuSplat", [3]), ("sprSaving", range(31))):
+        frames = complete_frames(sprite_name)
+        if len(frames) <= max(indices):
+            missing.append((sprite_name, "missing UI sprite"))
+            continue
+        ui_sources.extend(frames[i] for i in indices)
+    # Cyrillic brush glyphs (scrLanguages): 40 px cells, in the order of nt_bigfont.c.
+    cyrillic_png = REPO / "datafiles" / "lang" / "BigNameFont_Cyrillic.png"
+    if cyrillic_png.is_file():
+        from PIL import Image as _Cyrillic
+        sheet = _Cyrillic.open(cyrillic_png).convert("RGBA")
+        for cell in list(range(32)) + [33]:
+            glyph = OUT_SPRITES / f"cyr_{cell}.png"
+            sheet.crop((cell * 40, 0, cell * 40 + 40, 40)).save(glyph)
+            ui_sources.append(glyph)
+    else:
+        missing.append(("BigNameFont_Cyrillic", "missing UI sprite"))
+    # Crosshairs and the loadout arrow and crowns; after the Cyrillic cells.
+    for sprite_name, count in (("sprCrosshair", 8), ("sprLoadoutArrow", 2), ("sprLoadoutCrown", 14),
+                               ("sprLoadoutSkin", 24)):
+        frames = complete_frames(sprite_name)
+        if len(frames) < count:
+            missing.append((sprite_name, "missing UI sprite"))
+        ui_sources.extend(frames[:count])
+    # Rogue portal strike charges (scrDrawPlayerHUD): 4 frames, 7 with the ultra.
+    for sprite_name, count in (("sprRogueAmmoHUD", 4), ("sprRogueAmmoHUDTB", 7)):
+        frames = complete_frames(sprite_name)
+        if len(frames) < count:
+            missing.append((sprite_name, "missing UI sprite"))
+        ui_sources.extend(frames[:count])
+    # Loadout art of the starting weapons (wep_lout); same order as main.c.
+    for sprite_name in ("sprRevolver", "sprGoldRevolver", "sprGoldWrench", "sprGoldMachinegun",
+                        "sprGoldShotgun", "sprGoldCrossbow", "sprGoldGrenadeLauncher",
+                        "sprGoldLaserPistol", "sprChickenSword", "sprRustyRevolver",
+                        "sprRogueRifle", "sprGoldPlasmaGun", "sprGoldSlugger",
+                        "sprGoldSplintergun", "sprGoldScrewdriver", "sprGoldBazooka",
+                        "sprGoldAssaultRifle", "sprGoldNukeLauncher", "sprGoldDiscgun",
+                        "sprGoldToxicGun"):
+        frames = complete_frames(sprite_name + "Loadout")
+        if not frames:
+            missing.append((sprite_name + "Loadout", "missing UI sprite"))
+            continue
+        ui_sources.append(frames[0])
+    # Switch glyphs of the eight bindable buttons: A, B, X, Y, L, R, ZL, ZR.
+    frames = complete_frames("sprSwitchBig")
+    if len(frames) < 8:
+        missing.append(("sprSwitchBig", "missing UI sprite"))
+    ui_sources.extend(frames[:8])
+    # Map icons of the B skins (main.c UI_MAP_ICON_B), after the Switch glyphs.
+    frames = complete_frames("sprMapIcon")
+    if len(frames) < 24:
+        missing.append(("sprMapIcon", "missing UI sprite"))
+    ui_sources.extend(frames[r * 2 + 1] for r in range(12) if len(frames) > r * 2 + 1)
+    # Lock art and unlock popups (main.c UI_LOCKED_*): mutants 1..12, crowns 0..13, B skins,
+    # then sprUnlockPopupSplat, the trophy and "UNLOCKED!".
+    for sprite_name, indices in (("sprCharSelectLocked", range(1, 13)),
+                                 ("sprLockedLoadoutCrown", range(14)),
+                                 ("sprLoadoutSkinLocked", [r * 2 + 1 for r in range(12)]),
+                                 ("sprUnlockPopupSplat", range(4)),
+                                 ("sprButtonAchievements", [0]), ("sprTextUnlocked", [0])):
+        frames = complete_frames(sprite_name)
+        if len(frames) <= max(indices):
+            raise SystemExit(f"missing lock art: {sprite_name}")
+        ui_sources.extend(frames[i] for i in indices)
+    ui_names = []
+    for index, src in enumerate(ui_sources):
+        dest = OUT_SPRITES / f"ui_{index}.png"
+        if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+            dest.write_bytes(src.read_bytes())
+        ui_names.append(dest.name)
+    (OUT_GFX / "nt3ds_ui.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{n}" for n in ui_names) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_ui.t3s")
+
+    # Secret-route structures, loaded only on their levels. Fixed layout (main.c SECRET_*):
+    # frame counts must match even if a source sprite is shorter.
+    secret_names = []
+    for sprite_name, count in (("sprPStat1Idle", 1), ("sprPStat1Hurt", 3), ("sprPStat2Idle", 1),
+                               ("sprPStat2Hurt", 3), ("sprPStatDead", 3), ("sprPStatLights", 40),
+                               ("sprPStatLightsCharged", 8), ("sprPizzaEntrance", 2),
+                               ("sprIceFlowerIdle", 1), ("sprIceFlowerHurt", 3),
+                               ("sprCrown1Idle", 1), ("sprVenusCarFix", 7),
+                               ("sprVenusCarFixed", 1), ("sprVenusCarFixedHurt", 3),
+                               # Broken floor of each secret destination (main.c secret_area_index).
+                               ("sprFloor100Explo", 4), ("sprFloor101Explo", 4),
+                               ("sprFloor102Explo", 4), ("sprFloor103Explo", 4),
+                               ("sprFloor105Explo", 4), ("sprFloor106Explo", 4),
+                               ("sprLastBall", 4)):
+        frames = complete_frames(sprite_name)
+        if len(frames) < count:
+            missing.append((sprite_name, "missing secret structure frames"))
+        frames = frames or ui_sources[:1]
+        for index in range(count):
+            src = frames[min(index, len(frames) - 1)]
+            dest = OUT_SPRITES / f"secret_{len(secret_names)}.png"
+            if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                dest.write_bytes(src.read_bytes())
+            secret_names.append(dest.name)
+    (OUT_GFX / "nt3ds_secret.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{n}" for n in secret_names) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_secret.t3s")
+
+    fx_slots = [(label, pack_extra(sprite)) for label, sprite in (
+        ("ELITE_FLAME", "sprEliteGruntFlame"),
+        ("POPO_SHIELD_END", "sprShielderShieldDisappear"),
+        ("ELITE_SHIELD_END", "sprEliteShielderShieldDisappear"),
+        ("BUBBLE", "sprPlayerBubble"),
+        ("CUZ_IDLE", "sprCuzIdle"), ("CUZ_HEYA", "sprCuzInteract"),
+        ("CUZ_FROM", "sprCuzInteractFrom"), ("CUZ_TO", "sprCuzInteractTo"),
+        ("CUZ_HORN", "sprCuzHorn"), ("CUZ_CRY", "sprCuzCry"),
+        ("YV_GAMING", "sprYVBossGamingIdle"),
+        ("LIGHTBEAM", "sprLightBeam"),
+        ("LAST_CHAIR", "sprLastChair"), ("DESK_DEBRIS", "sprDeskDebris"),
+        ("DESK_TRANS", "sprDeskIdleTrans"), ("DESK_WAIT", "sprDeskIdleWait"),
+        ("DISC_TRAIL", "sprDiscTrail"), ("LASER_BRAIN", "sprLaserBrain"),
+        ("GOLD_SPARKLE", "sprCaveSparkle"),
+        ("CURSE", "sprCurse"), ("CURSED_AMMO", "sprCursedAmmo"),
+        ("HIT_SHELL", "sprBullet2Disappear"), ("HIT_HEAVY", "sprHeavyBulletHit"),
+        ("HIT_ULTRA", "sprUltraBulletHit"), ("HIT_ULTRASHELL", "sprUltraShellDisappear"),
+        ("HIT_SLUG", "sprSlugHit"), ("HIT_HEAVYSLUG", "sprHeavySlugHit"),
+        ("HIT_SUPERFLAK", "sprSuperFlakHit"), ("HIT_IDPD", "sprIDPDBulletHit"),
+        ("HIT_SCORPION", "sprScorpionBulletHit"), ("FADE_SLUG", "sprSlugDisappear"),
+        ("FADE_HEAVYSLUG", "sprHeavySlugDisappear"),
+        *((f"CROWN{i}_{anim.upper()}", f"sprCrown{i}{anim}")
+          for i in range(2, 14) for anim in ("Idle", "Walk")),
+        ("ELASER_START", "sprEnemyLaserStart"), ("ELASER_END", "sprEnemyLaserEnd"),
+        ("CLAM_CHEST", "sprClamChest"), ("CLAM_CHEST_OPEN", "sprClamChestOpen"),
+        ("ULTRA_CHEST", "sprWeaponChestSteroidsUltra"),
+        ("ULTRA_CHEST_OPEN", "sprWeaponChestSteroidsUltraOpen"),
+        ("BLUE_FLAME", "sprBlueFlame"),
+        ("LETTERBOX", "sprLetterbox"), ("CHAR_SPLAT", "sprCharSplat"),
+        ("GIANT_AMMO_CHEST", "sprGiantAmmoChest"), ("GIANT_AMMO_CHEST_OPEN", "sprGiantAmmoChestOpen"),
+        ("IDPD_CHEST", "sprIDPDChest"), ("IDPD_CHEST_OPEN", "sprIDPDChestOpen"),
+        ("FLOOR_MIDDLE", "sprFloorMiddle"), ("DESK_EMPTY", "sprDeskEmpty"),
+        ("FLOOR2B_BLOOM", "sprFloor2BBloom"), ("FLOOR102B_BLOOM", "sprFloor102BBloom"),
+        ("BUBBLE_POP", "sprPlayerBubblePop"),
+        ("INSPECTOR_CONTROL", "sprInspectorControl"),
+        ("GROUND_FLAME", "sprGroundFlame"), ("GROUND_FLAME_OUT", "sprGroundFlameDisappear"),
+        ("HEAL_FX", "sprHealFX"), ("LASER_CHARGE", "sprLaserCharge"), ("THROW_HIT", "sprThrowHit"),
+        ("ENEMY_FLAK", "sprEFlak"),
+        ("SHD16", "shd16"), ("SHD24", "shd24"), ("SHD32", "shd32"),
+        ("SHD48", "shd48"), ("SHD64", "shd64"), ("SHD96", "shd96"),
+        ("DEBRIS100", "sprDebris100"), ("DEBRIS101", "sprDebris101"),
+        ("DEBRIS102", "sprDebris102"), ("DEBRIS103", "sprDebris103"),
+        ("DEBRIS105", "sprDebris105"), ("DEBRIS106", "sprDebris106"),
+        ("PICKUP_KEY", "sprEPickup"), ("MAPICON_HEADLESS", "sprMapIconChickenHeadless"),
+        ("MAPICON_HOODED", "sprMapIconRebelBHooded"))]
+    # Bandit/Create_0.gml:34-39: Halloween variant.
+    spooky = {"name": "SpookyBandit"}
+    for animation, suffix in (("idle", "Idle"), ("walk", "Walk"), ("hurt", "Hurt"), ("dead", "Dead")):
+        sprite = "sprSpookyBandit" + suffix
+        spooky[f"{animation}_frame"], spooky[f"{animation}_count"] = pack_extra(sprite)
+        spooky[f"{animation}_origin"] = sprite_origin(sprite)
+    (OUT_GFX / "nt3ds_extra.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{p.name}" for p in EXTRA_FRAMES) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_extra.t3s")
+    extra_defines = "".join(
+        f"#define NT_EXTRA_{label}_FRAME {first}u\n#define NT_EXTRA_{label}_COUNT {count}u\n"
+        for label, (first, count) in fx_slots)
+    extra_defines += f"#define NT_EXTRA_SPOOKY_BANDIT_INIT {format_enemy_struct_literal(spooky)}\n"
+
+    # Side art keeps 8 bits per channel: its near-black shades change hue in rgba4444.
+    side_names = []
+    for index, src in enumerate(complete_frames("sprSideArt")[:10]):
+        dest = OUT_SPRITES / f"sideart_{index}.png"
+        if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+            dest.write_bytes(src.read_bytes())
+        side_names.append(dest.name)
+    (OUT_GFX / "nt3ds_sideart.t3s").write_text(
+        "--atlas -f rgba8888 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{n}" for n in side_names) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_sideart.t3s")
+
+    # Character select brush strokes: loadout panel opening (0..4), the letterbox splat (5) and the
+    # fixed loadout corner of the weekly camp (6, sprLoadoutSplat fully spread).
+    select_art = (complete_frames("sprLoadoutOpen")[:5] + complete_frames("sprCharSplat")[-1:] +
+                  complete_frames("sprLoadoutSplat")[-1:])
+    select_names = []
+    for index, src in enumerate(select_art):
+        dest = OUT_SPRITES / f"select_{index}.png"
+        if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+            dest.write_bytes(src.read_bytes())
+        select_names.append(dest.name)
+    (OUT_GFX / "nt3ds_select.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{n}" for n in select_names) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_select.t3s")
+
+    # Boss presentations (objects/UberCont/Draw_0.gml), one atlas per boss, loaded only
+    # while it plays. Frame order: back layer, front art, name, four splat frames.
+    intro_sprites = [png_frames(n)[0] for n in
+                     ("sprBossIntroBackLayer", "sprBossIntro", "sprBossName")]
+    splat_frames = png_frames("sprBossNameSplat")[0]
+    for art in range(9):
+        sources = [frames[art] for frames in intro_sprites if len(frames) > art] + list(splat_frames)
+        if len(sources) != 7:
+            missing.append((f"sprBossIntro[{art}]", "missing boss intro sprite"))
+            continue
+        names = []
+        for index, src in enumerate(sources):
+            dest = OUT_SPRITES / f"intro_{art}_{index}.png"
+            if not dest.is_file() or dest.read_bytes() != src.read_bytes():
+                dest.write_bytes(src.read_bytes())
+            names.append(dest.name)
+        (OUT_GFX / f"nt3ds_intro_{art}.t3s").write_text(
+            "--atlas -f rgba4444 -z auto\n" +
+            "\n".join(f"nt3ds_area_sprites/{n}" for n in names) + "\n",
+            encoding="utf-8", newline="\n"
+        )
+        atlases.append(f"nt3ds_intro_{art}.t3s")
 
     # Build dedicated universal weapons + weapon-FX atlas (Hito 6 Etapa B: all 101 in-scope weapons)
     wep_data_c = (PORT_DIR / "data/nt_weapon_data.c").read_text(encoding="utf-8", errors="replace")
@@ -1053,6 +1488,12 @@ def main() -> None:
         ("laser_end", "sprLaserEnd", 0),
         ("lightning_spawn", "sprLightningSpawn", 0),
         ("lightning_hit", "sprLightningHit", 0),
+        ("feather", "sprRavenFeather", 0),
+        ("leaf", "sprLeaf", 0),
+        ("shot_shell", "sprShotShell", 0),
+        ("wep_swap", "sprWepSwap", 0),
+        ("heavy_shell", "sprHeavyShell", 0),
+        ("popo_explosion", "sprPopoExplo", 0),
     ]
     wep_fx = {}
     for key, spr_name, mf in fx_specs:
@@ -1111,6 +1552,7 @@ def main() -> None:
         ("ultra_level", "sprUltraLevel"),
         ("level_up", "sprLevelUp"),
         ("level_up_text", "sprLevelUpText"),
+        ("pick_crown_text", "sprPickCrownText"),
         ("mutation_splat", "sprMutationSplat"),
         ("skill_icon", "sprSkillIcon"),
         ("skill_icon_hud", "sprSkillIconHUD"),
@@ -1119,6 +1561,10 @@ def main() -> None:
         ("hammer_head", "sprHammerHead"),
         ("hammer_head_near", "sprHammerHeadNear"),
         ("gamma_guts", "sprGammaGuts"),
+        ("gamma_blast", "sprGammaBlast"),
+        # Carried outside their home area too (loops), so kept in the always-loaded sheet.
+        ("necro_gun", "sprNecrogun"),
+        ("popo_freak_gun", "sprPopoFreakGun"),
         ("blood_lust", "sprBloodLust"),
         ("sharp_teeth", "sprSharpTeeth"),
         ("rabbit_paw", "sprRabbitPaw"),
@@ -1126,7 +1572,10 @@ def main() -> None:
         ("lucky_shot", "sprLuckyShot"),
         ("impact_wrists", "sprImpactWrists"),
         ("eg_skill_icon", "sprEGSkillIcon"),
+        ("coop_skill_icon", "sprCoopSkillIcon"), # the two co-op ultras (Race.CoopUltra)
         ("level_ultra_text", "sprLevelUltraText"),
+        ("eg_icon_hud", "sprEGIconHUD"), # scrDrawMiscHUD: frame race * 3 + ultra - 1
+        ("patience_icon_hud", "sprPatienceIconHUD"),
     ]
     mut_atlas = {}
     for key, spr_name in mut_specs:
@@ -1153,6 +1602,9 @@ def main() -> None:
             161, 191, 193, 201, 205, 209, 211, 218, 220,
             225, 233, 237, 241, 243, 250, 252,
         ]
+        # French, Italian, Portuguese and Russian menus.
+        wanted_codes += [c for c in list(range(161, 256)) + [338, 339, 1025, 1105, 1030, 1110]
+                         + list(range(1040, 1104)) if c not in wanted_codes]
         for code in wanted_codes:
             g = glyph_map.get(str(code))
             if not g:
@@ -1162,7 +1614,10 @@ def main() -> None:
                 continue
             frame_idx = len(font_frames)
             dest = OUT_SPRITES / f"fntM1_{code}.png"
-            crop = font_img.crop((gx, gy, gx + gw, gy + gh))
+            # One clear pixel around each glyph: scaled text otherwise samples its neighbour in the atlas
+            # (stray dots between letters). draw_nt_font_text shifts the sprite back by that pixel.
+            crop = _PilImage.new("RGBA", (gw + 2, gh + 2), (0, 0, 0, 0))
+            crop.paste(font_img.crop((gx, gy, gx + gw, gy + gh)), (1, 1))
             crop.save(dest)
             font_frames.append(dest)
             font_glyphs.append({
@@ -1219,6 +1674,42 @@ def main() -> None:
             dest.write_bytes(src.read_bytes())
         cs_frames.append(dest)
         cs_portrait_count += 1
+    # Skeleton (14) and Frog (15), which the menu never offers: trimmed portraits, then map icons.
+    cs_hidden_frame = len(cs_frames)
+    from PIL import Image as _Hidden
+    for label, paths in (("portrait", cs_port_paths), ("mapicon", png_frames("sprMapIcon")[0])):
+        for race_id in (14, 15):
+            sub = (race_id - 1) * 2
+            dest = OUT_SPRITES / f"cs_hidden_{label}_{race_id}.png"
+            if sub < len(paths):
+                art = _Hidden.open(paths[sub]).convert("RGBA")
+                if label == "portrait":
+                    art = art.crop(art.getchannel("A").getbbox())
+                art.save(dest)
+            else:
+                placeholder(dest, race_id + 700)
+                missing.append((label, f"missing frame {sub}"))
+            cs_frames.append(dest)
+    # Headless Chicken's pause portrait (skins A and B), right after the hidden art; then hooded Rebel B.
+    headless_paths, _ = png_frames("sprBigPortraitChickenHeadless")
+    for skin in (0, 1):
+        dest = OUT_SPRITES / f"cs_headless_{skin}.png"
+        if headless_paths:
+            art = _Hidden.open(headless_paths[min(skin, len(headless_paths) - 1)]).convert("RGBA")
+            art.crop(art.getchannel("A").getbbox()).save(dest)
+        else:
+            placeholder(dest, 790 + skin)
+            missing.append(("sprBigPortraitChickenHeadless", "missing frame"))
+        cs_frames.append(dest)
+    hooded_paths, _ = png_frames("sprBigPortraitRebelBHooded")
+    dest = OUT_SPRITES / "cs_hooded.png"
+    if hooded_paths:
+        art = _Hidden.open(hooded_paths[0]).convert("RGBA")
+        art.crop(art.getchannel("A").getbbox()).save(dest)
+    else:
+        placeholder(dest, 792)
+        missing.append(("sprBigPortraitRebelBHooded", "missing frame"))
+    cs_frames.append(dest)
     (OUT_GFX / "nt3ds_charselect.t3s").write_text(
         "--atlas -f rgba4444 -z auto\n" +
         "\n".join(f"nt3ds_area_sprites/{p.name}" for p in cs_frames) + "\n",
@@ -1226,20 +1717,39 @@ def main() -> None:
     )
     atlases.append("nt3ds_charselect.t3s")
 
+    # Sewer and Pizza Sewers haze (TopCont/Draw_0.gml), in its own sheet: only loaded there.
+    fog_frames = []
+    for index, sprite in enumerate(("sprFog2", "sprFog102")):
+        paths, reason = png_frames(sprite)
+        dest = OUT_SPRITES / f"fog_{sprite}.png"
+        if paths:
+            dest.write_bytes(paths[0].read_bytes())
+        else:
+            placeholder(dest, 800 + index)
+            missing.append((sprite, reason))
+        fog_frames.append(dest)
+    (OUT_GFX / "nt3ds_fog.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{p.name}" for p in fog_frames) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_fog.t3s")
+
     # Build Hito 10 Boss atlases (0 placeholders; 3 sheets all <60% of 1024x1024)
     boss_frames_0: list[Path] = []
     boss_frames_1: list[Path] = []
     boss_frames_2: list[Path] = []
+    boss_frames_3: list[Path] = []  # every frame kept, so two bosses moved here
     boss_atlas_entries: list[dict] = []
     # (boss_id, sheet, slug, idle, walk, hurt, dead, fire, sp1, sp2, sp3, gun)
     # Each anim tuple is (spr_name, cap) or None.
     boss_specs = [
         (0, 2, "banditboss",
-            ("sprBanditBossIdle", 4), ("sprBanditBossWalk", 4), ("sprBanditBossHurt", 2), ("sprBanditBossDead", 4),
+            ("sprBanditBossIdle", 4), ("sprBanditBossWalk", 4), ("sprBanditBossHurt", 2), ("sprBanditBossDead", 9),
             ("sprBanditBossFire", 2), ("sprBanditBossTell", 2), ("sprBanditBossDash", 3), ("sprBanditBossStop", 2),
             ("sprBanditBossGun", 1)),
         (1, 2, "scrapboss",
-            ("sprScrapBossIdle", 4), ("sprScrapBossWalk", 4), ("sprScrapBossHurt", 2), ("sprScrapBossDead", 4),
+            ("sprScrapBossIdle", 4), ("sprScrapBossWalk", 4), ("sprScrapBossHurt", 2), ("sprScrapBossDead", 6),
             ("sprScrapBossFire", 3), ("sprScrapBossSleep", 3), ("sprScrapBossIntro", 4), ("sprScrapBossCharge", 3),
             ("sprScrapBossStop", 2)),
         (2, 2, "lilhunter",
@@ -1249,17 +1759,17 @@ def main() -> None:
         (3, 0, "frogqueen",
             ("sprFrogQueenIdle", 6), ("sprFrogQueenWalk", 4), ("sprFrogQueenHurt", 2), ("sprFrogQueenDead", 3),
             ("sprFrogQueenFire", 3), None, None, None, None),
-        (4, 0, "hypercrystal",
+        (4, 3, "hypercrystal",
             ("sprHyperCrystalIdle", 4), None, ("sprHyperCrystalHurt", 2), ("sprHyperCrystalDead", 4),
             None, None, None, None, None),
         (5, 0, "technomancer",
-            ("sprTechnoMancerInactive", 1), ("sprTechnoMancer", 3), ("sprTechnoMancerHurt", 2), ("sprTechnoMancerDead", 3),
-            ("sprTechnoMancerFire1", 3), ("sprTechnoMancerFire2", 3), None, None, None),
+            ("sprTechnoMancerInactive", 1), ("sprTechnoMancer", 1), ("sprTechnoMancerHurt", 1), ("sprTechnoMancerDead", 1),
+            ("sprTechnoMancerFire1", 1), ("sprTechnoMancerFire2", 1), None, None, None),
         (6, 1, "nothing",
-            ("sprNothingMiddle", 0), ("sprNothingOn", 2), ("sprNothingOff", 1), ("sprNothingDeath", 2),
+            ("sprNothingMiddle", 1), ("sprNothingOn", 1), ("sprNothingOff", 1), ("sprNothingDeath", 1),
             None, None, None, None, None),
         (7, 1, "nothing2",
-            ("sprNothing2Idle", 4), None, ("sprNothing2Hurt", 2), ("sprNothing2Death", 2),
+            ("sprNothing2Idle", 1), None, ("sprNothing2Hurt", 1), ("sprNothing2Death", 1),
             None, None, None, None, None),
         (8, 0, "van",
             ("sprVanDrive", 3), None, ("sprVanHurt", 2), ("sprVanDead", 3),
@@ -1267,7 +1777,7 @@ def main() -> None:
         (9, 0, "hostilehorror",
             ("sprEnemyHorrorIdle", 4), ("sprEnemyHorrorWalk", 4), ("sprEnemyHorrorHurt", 2), ("sprEnemyHorrorDead", 4),
             None, None, None, None, None),
-        (10, 2, "last",
+        (10, 3, "last",
             ("sprLastIdle", 4), ("sprLastDash", 2), ("sprLastHurt", 2), ("sprLastDeath", 4),
             ("sprLastSpin", 4), ("sprLastDashStart", 2), ("sprLastWarpOut", 3), None, None),
     ]
@@ -1280,7 +1790,7 @@ def main() -> None:
             pths = [OUT_SPRITES / f"boss_{slug}_{state}_placeholder.png"]
             placeholder(pths[0], len(slug) + len(state))
             missing.append((spr_name, rsn or f"missing boss sprite {spr_name}"))
-        elif cap > 0 and len(pths) > cap:
+        elif cap == 1 and len(pths) > cap:  # 1:1: only deliberate stills are cut
             step = max(1, len(pths) // cap)
             pths = [pths[min(i * step, len(pths) - 1)] for i in range(cap)]
         f0 = len(sheet_frames)
@@ -1292,7 +1802,7 @@ def main() -> None:
         return f0, len(pths), sprite_origin(spr_name)
 
     for bid, sh, slug, ispec, wspec, hspec, dspec, fspec, s1spec, s2spec, s3spec, gspec in boss_specs:
-        sf = boss_frames_0 if sh == 0 else (boss_frames_1 if sh == 1 else boss_frames_2)
+        sf = (boss_frames_0, boss_frames_1, boss_frames_2, boss_frames_3)[sh]
         i_f, i_c, i_o = pack_boss_anim(sf, slug, "idle", ispec)
         w_f, w_c, w_o = pack_boss_anim(sf, slug, "walk", wspec) if wspec else (i_f, i_c, i_o)
         h_f, h_c, h_o = pack_boss_anim(sf, slug, "hurt", hspec)
@@ -1337,8 +1847,84 @@ def main() -> None:
         encoding="utf-8", newline="\n"
     )
     atlases.append("nt3ds_bosses_g1.t3s")
+    (OUT_GFX / "nt3ds_bosses_g2.t3s").write_text(
+        "--atlas -f rgba4444 -z auto\n" +
+        "\n".join(f"nt3ds_area_sprites/{p.name}" for p in boss_frames_3) + "\n",
+        encoding="utf-8", newline="\n"
+    )
+    atlases.append("nt3ds_bosses_g2.t3s")
 
-    header = """#ifndef NT_AREA_ATLASES_H
+    # Revision 7: full Throne / Technomancer animations with their own origins.
+    def crop_frames(paths: list[Path], origin: tuple[int, int]) -> tuple[int, int]:
+        """Trim the transparent margin shared by all frames; the GML origin moves with it."""
+        from PIL import Image
+        images = [Image.open(q).convert("RGBA") for q in paths]
+        boxes = [box for box in (im.getchannel("A").getbbox() for im in images) if box]
+        if not boxes:
+            return origin
+        x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+        x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+        for q, im in zip(paths, images):
+            im.crop((x0, y0, x1, y1)).save(q)
+        return origin[0] - x0, origin[1] - y0
+
+    fx_sheets = {
+        "techno": [("Inactive", "sprTechnoMancerInactive", 0), ("Idle", "sprTechnoMancer", 0),
+                   ("Activate", "sprTechnoMancerActivate", 0), ("Fire1", "sprTechnoMancerFire1", 0),
+                   ("Fire2", "sprTechnoMancerFire2", 0), ("Appear", "sprTechnoMancerAppear", 0),
+                   ("Disappear", "sprTechnoMancerDisappear", 0), ("Dead", "sprTechnoMancerDead", 0),
+                   ("Circle", "sprNecroReviveArea", 0), ("Revive", "sprNecroRevive", 0)],
+        "throne": [("Back", "sprNothingBack", 0), ("Middle", "sprNothingMiddle", 0),
+                   ("Left", "sprNothingLeft", 0), ("Right", "sprNothingRight", 0),
+                   ("Leg", "sprNothingLeg", 0), ("FlameIdle", "sprThroneFlameIdle", 0),
+                   ("FlameBig", "sprThroneFlameBig", 0), ("Seat", "sprThroneCorpseDead", 0),
+                   ("Beam", "sprNothingBeam", 4), ("Stretch", "sprNothingBeamStretch", 2),
+                   ("BeamStop", "sprNothingBeamStop", 4), ("Death", "sprNothingDeath", 0), ("BigBall", "sprBigGuardianBullet", 0),
+                   ("Volley", "sprHorrorBullet", 0)],
+        "hunter": [("Bouncer", "sprLHBouncer", 0)],
+        "mom": [("Ball", "sprFrogQueenBall", 0), ("Dying", "sprFrogQueenDying", 0), ("Acid", "sprAcidStreak", 0), ("Heal", "sprFrogHeal", 0)],
+        "dog": [("Trail", "sprScrapBossMissileTrail", 0), ("Hurt", "sprScrapBossMissileHurt", 0), ("Explode", "sprBigDogExplode", 0)],
+        "camp2": [("Off", "sprCampfireOff", 0), ("Log", "sprLogMenu", 0), ("Floor", "sprBackFloor", 1),
+                  ("Floor2", "sprBackFloor2", 1), ("Part", "sprNothing2Part", 0),
+                  ("Dead1", "sprMutant1Dead", 0), ("Dead2", "sprMutant2Dead", 0), ("Dead3", "sprMutant3Dead", 0), ("Dead4", "sprMutant4Dead", 0), ("Dead5", "sprMutant5Dead", 0), ("Dead6", "sprMutant6Dead", 0), ("Dead7", "sprMutant7Dead", 0), ("Dead8", "sprMutant8Dead", 0), ("Dead9", "sprMutant9Dead", 0), ("Dead10", "sprMutant10Dead", 0), ("Dead11", "sprMutant11Dead", 0), ("Dead12", "sprMutant12Dead", 0)],
+        "nothing2": [("Idle", "sprNothing2Idle", 0), ("Hurt", "sprNothing2Hurt", 0),
+                     ("Death", "sprNothing2Death", 0), ("Ball", "sprThrone2Bullet", 0),
+                     ("GSpawn", "sprGuardianBulletSpawn", 0), ("BigSpawn", "sprBigGuardianBulletSpawn", 0)],
+        "appear": [("All", "sprNothing2Appear", 0)],
+        "win": [("Wait", "sprLastDeathWait", 0), ("Collapse", "sprLastDeathCollapse", 0),
+                ("MsgIdle", "sprMessengerIdle", 0), ("MsgSigh", "sprMessengerSigh", 0),
+                ("MsgWalk", "sprMessengerWalk", 0), ("Desk_Turn", "sprDeskIdleTurn", 0),
+                ("Tv_Turn", "sprBigTVTurnOn", 0), ("Tv_On", "sprBigTVOn", 0),
+                ("Tv_Lines", "sprBigTVLines", 0), ("Team", "sprCreditsTeam", 0), ("Die", "sprLastDeath", 0),
+                ("SitB1", "sprMutant1BSit", 0), ("GositB1", "sprMutant1BGoSit", 0), ("SitB2", "sprMutant2BSit", 0), ("GositB2", "sprMutant2BGoSit", 0), ("SitB3", "sprMutant3BSit", 0), ("GositB3", "sprMutant3BGoSit", 0), ("SitB4", "sprMutant4BSit", 0), ("GositB4", "sprMutant4BGoSit", 0), ("SitB5", "sprMutant5BSit", 0), ("GositB5", "sprMutant5BGoSit", 0), ("SitB6", "sprMutant6BSit", 0), ("GositB6", "sprMutant6BGoSit", 0), ("SitB7", "sprMutant7BSit", 0), ("GositB7", "sprMutant7BGoSit", 0), ("SitB8", "sprMutant8BSit", 0), ("GositB8", "sprMutant8BGoSit", 0), ("SitB9", "sprMutant9BSit", 0), ("GositB9", "sprMutant9BGoSit", 0), ("SitB10", "sprMutant10BSit", 0), ("GositB10", "sprMutant10BGoSit", 0), ("SitB11", "sprMutant11BSit", 0), ("GositB11", "sprMutant11BGoSit", 0), ("SitB12", "sprMutant12BSit", 0), ("GositB12", "sprMutant12BGoSit", 0), ("Sit1", "sprMutant1Sit", 0), ("Gosit1", "sprMutant1GoSit", 0), ("Sit2", "sprMutant2Sit", 0), ("Gosit2", "sprMutant2GoSit", 0), ("Sit3", "sprMutant3Sit", 0), ("Gosit3", "sprMutant3GoSit", 0), ("Sit4", "sprMutant4Sit", 0), ("Gosit4", "sprMutant4GoSit", 0), ("Sit5", "sprMutant5Sit", 0), ("Gosit5", "sprMutant5GoSit", 0), ("Sit6", "sprMutant6Sit", 0), ("Gosit6", "sprMutant6GoSit", 0), ("Sit7", "sprMutant7Sit", 0), ("Gosit7", "sprMutant7GoSit", 0), ("Sit8", "sprMutant8Sit", 0), ("Gosit8", "sprMutant8GoSit", 0), ("Sit9", "sprMutant9Sit", 0), ("Gosit9", "sprMutant9GoSit", 0), ("Sit10", "sprMutant10Sit", 0), ("Gosit10", "sprMutant10GoSit", 0), ("Sit11", "sprMutant11Sit", 0), ("Gosit11", "sprMutant11GoSit", 0), ("Sit12", "sprMutant12Sit", 0), ("Gosit12", "sprMutant12GoSit", 0), ("Sit14", "sprMutant14Sit", 0), ("Gosit14", "sprMutant14GoSit", 0), ("Sit15", "sprMutant15Sit", 0), ("Gosit15", "sprMutant15GoSit", 0)],
+        "activate": [("On", "sprNothingOn", 0),
+                     ("Off", "sprNothingOff", 1), ("SwitchOn", "sprNothingSwitchOn", 0), ("Pipes", "sprNothingPipes", 0), ("Charge", "sprNothingBeamParticle", 0), ("Particle", "sprNothingBeamParticle", 0), ("BeamHit", "sprNothingBeamHit", 0),
+                     ("FlameStart", "sprThroneFlameStart", 0),
+                     # Last: its second half goes to the activate2 sheet (main.c draw_bfx).
+                     ("Activate", "sprNothingActivate", 0)],
+    }
+    for sheet_name, specs in fx_sheets.items():
+        sheet = []
+        for label, spr_name, cap in specs:
+            f0, count, origin = pack_boss_anim(sheet, "rv7_" + sheet_name, label.lower(), (spr_name, cap))
+            origin = crop_frames(sheet[f0:f0 + count], origin)
+            tag = f"NT_BFX_{sheet_name.upper()}_{label.upper()}"
+            extra_defines += (f"#define {tag}_FRAME {f0}u\n#define {tag}_COUNT {count}u\n"
+                              f"#define {tag}_OX {origin[0]}\n#define {tag}_OY {origin[1]}\n")
+        # 27 frames of Nothing2Appear do not fit one 1024x1024 sheet: 14 per sheet.
+        parts = [(sheet_name, sheet)]
+        if sheet_name == "appear":
+            parts = [("appear", sheet[:14]), ("appear2", sheet[14:])]
+        if sheet_name == "activate":  # 20 frames of 256x188 need two sheets
+            parts = [("activate", sheet[:-10]), ("activate2", sheet[-10:])]
+        for part_name, frames in parts:
+            (OUT_GFX / f"nt3ds_bfx_{part_name}.t3s").write_text(
+                "--atlas -f rgba4444 -z auto\n" +
+                "\n".join(f"nt3ds_area_sprites/{q.name}" for q in frames) + "\n",
+                encoding="utf-8", newline="\n")
+            atlases.append(f"nt3ds_bfx_{part_name}.t3s")
+
+    header = extra_defines + """#ifndef NT_AREA_ATLASES_H
 #define NT_AREA_ATLASES_H
 #include <stddef.h>
 #include <stdint.h>
@@ -1351,6 +1937,8 @@ typedef struct NtEnemyAtlasSprite {
     int16_t hurt_origin_x, hurt_origin_y;
     int16_t dead_origin_x, dead_origin_y;
     int16_t fire_origin_x, fire_origin_y, tell_origin_x, tell_origin_y;
+    uint16_t extra_frame, extra_count;
+    int16_t extra_origin_x, extra_origin_y;
 } NtEnemyAtlasSprite;
 typedef struct NtPropAtlasSprite {
     const char *name;
@@ -1466,6 +2054,7 @@ typedef struct NtAreaAtlas {
     uint16_t necro_gun_frame, necro_gun_count, revive_circle_frame, revive_circle_count;
     uint16_t raven_lift_frame, raven_lift_count, raven_fly_frame, raven_fly_count, raven_land_frame, raven_land_count;
     uint16_t toxic_gas_frame, toxic_gas_count, popo_explo_frame, popo_explo_count;
+    uint16_t ground_flame_frame, ground_flame_count, ground_flame_out_frame, ground_flame_out_count;
     uint16_t idpd_portal_frame, idpd_portal_count, idpd_portal_close_frame, idpd_portal_close_count;
     uint16_t flak_bullet_frame, flak_bullet_count, big_guardian_bullet_frame, big_guardian_bullet_count;
     uint16_t popo_freak_gun_frame, popo_freak_gun_count, inspector_control_frame, inspector_control_count;
@@ -1548,6 +2137,7 @@ typedef struct NtCharSelectAtlas {
     int16_t crosshair_origin_x, crosshair_origin_y;
     uint16_t laser_sight_frame, laser_sight_count;
     int16_t laser_sight_origin_x, laser_sight_origin_y;
+    uint16_t hidden_frame; /* portraits of Skeleton and Frog, then their map icons */
 } NtCharSelectAtlas;
 typedef struct NtPortalAtlasEntry {
     const char *name;
@@ -1580,6 +2170,12 @@ typedef struct NtWeaponFxAtlas {
     uint16_t laser_end_frame, laser_end_count;
     uint16_t lightning_spawn_frame, lightning_spawn_count;
     uint16_t lightning_hit_frame, lightning_hit_count;
+    uint16_t feather_frame, feather_count;
+    uint16_t leaf_frame, leaf_count;
+    uint16_t shot_shell_frame, shot_shell_count;
+    uint16_t wep_swap_frame, wep_swap_count;
+    uint16_t heavy_shell_frame, heavy_shell_count;
+    uint16_t popo_explosion_frame, popo_explosion_count;
 } NtWeaponFxAtlas;
 typedef struct NtMutationAtlas {
     const char *romfs_path;
@@ -1594,6 +2190,7 @@ typedef struct NtMutationAtlas {
     uint16_t ultra_level_frame, ultra_level_count;
     uint16_t level_up_frame, level_up_count;
     uint16_t level_up_text_frame, level_up_text_count;
+    uint16_t pick_crown_text_frame, pick_crown_text_count;
     uint16_t mutation_splat_frame, mutation_splat_count;
     uint16_t skill_icon_frame, skill_icon_count;
     uint16_t skill_icon_hud_frame, skill_icon_hud_count;
@@ -1602,6 +2199,9 @@ typedef struct NtMutationAtlas {
     uint16_t hammer_head_frame, hammer_head_count;
     uint16_t hammer_head_near_frame, hammer_head_near_count;
     uint16_t gamma_guts_frame, gamma_guts_count;
+    uint16_t gamma_blast_frame, gamma_blast_count;
+    uint16_t necro_gun_frame, necro_gun_count;
+    uint16_t popo_freak_gun_frame, popo_freak_gun_count;
     uint16_t blood_lust_frame, blood_lust_count;
     uint16_t sharp_teeth_frame, sharp_teeth_count;
     uint16_t rabbit_paw_frame, rabbit_paw_count;
@@ -1609,7 +2209,10 @@ typedef struct NtMutationAtlas {
     uint16_t lucky_shot_frame, lucky_shot_count;
     uint16_t impact_wrists_frame, impact_wrists_count;
     uint16_t eg_skill_icon_frame, eg_skill_icon_count;
+    uint16_t coop_skill_icon_frame, coop_skill_icon_count;
     uint16_t level_ultra_text_frame, level_ultra_text_count;
+    uint16_t eg_icon_hud_frame, eg_icon_hud_count;
+    uint16_t patience_icon_hud_frame, patience_icon_hud_count;
 } NtMutationAtlas;
 typedef struct NtFontGlyph {
     uint16_t code;
@@ -1659,6 +2262,10 @@ extern const NtCharSelectAtlas nt_charselect_atlas;
 extern const char *const nt_portal_atlas_romfs_path;
 extern const NtPortalAtlasEntry nt_portal_atlas_entries[];
 extern const size_t nt_portal_atlas_count;
+extern const char *const nt_camp_atlas_romfs_path;
+extern const NtPortalAtlasEntry nt_camp_atlas_entries[];
+extern const size_t nt_camp_atlas_count;
+const NtPortalAtlasEntry *nt_camp_atlas_find(const char *name);
 extern const NtWeaponAtlasEntry nt_weapon_atlas_entries[];
 extern const size_t nt_weapon_atlas_count;
 extern const NtWeaponAtlasEntry nt_proj_atlas_entries[];
@@ -1835,6 +2442,8 @@ const NtBossAtlasEntry *nt_boss_atlas_find(uint8_t boss_id);
             f'{row.get("raven_land_frame", 0)}, {row.get("raven_land_count", 0)}, '
             f'{row.get("toxic_gas_frame", 0)}, {row.get("toxic_gas_count", 0)}, '
             f'{row.get("popo_explo_frame", 0)}, {row.get("popo_explo_count", 0)}, '
+            f'{row.get("ground_flame_frame", 0)}, {row.get("ground_flame_count", 0)}, '
+            f'{row.get("ground_flame_out_frame", 0)}, {row.get("ground_flame_out_count", 0)}, '
             f'{row.get("idpd_portal_frame", 0)}, {row.get("idpd_portal_count", 0)}, '
             f'{row.get("idpd_portal_close_frame", 0)}, {row.get("idpd_portal_close_count", 0)}, '
             f'{row.get("flak_bullet_frame", 0)}, {row.get("flak_bullet_count", 0)}, '
@@ -1941,7 +2550,7 @@ const NtBossAtlasEntry *nt_boss_atlas_find(uint8_t boss_id);
         "};",
         "const size_t nt_character_sprite_count = sizeof(nt_character_sprites) / sizeof(nt_character_sprites[0]);",
         f'const NtAbilityAtlas nt_ability_atlas = {{{ab_shield_f}, {ab_shield_c}, {ab_shield_dis_f}, {ab_shield_dis_c}, {ab_mind_f}, {ab_mind_c}, {ab_money_f}, {ab_money_c}, {ab_roboteat_f}, {ab_roboteat_c}, {ab_rogue_chest_f}, {ab_rogue_chest_c}, {ab_rogue_chest_open_f}, {ab_rogue_chest_open_c}, {ab_rogue_ammo_f}, {ab_rogue_ammo_c}, {ab_rogue_explo_f}, {ab_rogue_explo_c}, {ab_tangle_seed_f}, {ab_tangle_seed_c}, {ab_tangle_f}, {ab_tangle_c}, {ab_tangle_kill_f}, {ab_tangle_kill_c}, {ab_chk_hl_idle_f}, {ab_chk_hl_idle_c}, {ab_chk_hl_walk_f}, {ab_chk_hl_walk_c}, {ab_chk_hl_hurt_f}, {ab_chk_hl_hurt_c}, {ab_ally_appear_f}, {ab_ally_appear_c}, {ab_ally_idle_f}, {ab_ally_idle_c}, {ab_ally_walk_f}, {ab_ally_walk_c}, {ab_ally_hurt_f}, {ab_ally_hurt_c}, {ab_ally_dead_f}, {ab_ally_dead_c}, {ab_ally_gun_f}, {ab_ally_gun_c}, {ab_ally_dmg_f}, {ab_ally_dmg_c}, {ab_ally_bullet_f}, {ab_ally_bullet_c}, {ab_horror_bullet_f}, {ab_horror_bullet_c}, {ab_rogue_strike_f}, {ab_rogue_strike_c}}};',
-        f'const NtCharSelectAtlas nt_charselect_atlas = {{"romfs:/gfx/nt3ds_characters.t3x", "romfs:/gfx/nt3ds_charselect.t3x", {cs_icon_frame}, {cs_icon_count}, {cs_splat_frame}, {cs_portrait_frame}, {cs_portrait_count}, {ch_frame}, {ch_count}, {ch_origin[0]}, {ch_origin[1]}, {ls_frame}, {ls_count}, {ls_origin[0]}, {ls_origin[1]}}};',
+        f'const NtCharSelectAtlas nt_charselect_atlas = {{"romfs:/gfx/nt3ds_characters.t3x", "romfs:/gfx/nt3ds_charselect.t3x", {cs_icon_frame}, {cs_icon_count}, {cs_splat_frame}, {cs_portrait_frame}, {cs_portrait_count}, {ch_frame}, {ch_count}, {ch_origin[0]}, {ch_origin[1]}, {ls_frame}, {ls_count}, {ls_origin[0]}, {ls_origin[1]}, {cs_hidden_frame}}};',
         "const NtCharacterAtlasSprite *nt_character_sprite_find(uint8_t race_id)",
         "{",
         "    size_t i;",
@@ -1955,6 +2564,19 @@ const NtBossAtlasEntry *nt_boss_atlas_find(uint8_t boss_id);
           for p in portal_entries],
         "};",
         "const size_t nt_portal_atlas_count = sizeof(nt_portal_atlas_entries) / sizeof(nt_portal_atlas_entries[0]);",
+        'const char *const nt_camp_atlas_romfs_path = "romfs:/gfx/nt3ds_campfire.t3x";',
+        "const NtPortalAtlasEntry nt_camp_atlas_entries[] = {",
+        *[f'    {{"{p["name"]}", {p["spawn_frame"]}, {p["spawn_count"]}, {p["idle_frame"]}, {p["idle_count"]}, {p["disappear_frame"]}, {p["disappear_count"]}}},'
+          for p in camp_entries],
+        "};",
+        "const size_t nt_camp_atlas_count = sizeof(nt_camp_atlas_entries) / sizeof(nt_camp_atlas_entries[0]);",
+        "const NtPortalAtlasEntry *nt_camp_atlas_find(const char *name)",
+        "{",
+        "    size_t i;",
+        "    for (i = 0; name && i < nt_camp_atlas_count; ++i)",
+        "        if (strcmp(nt_camp_atlas_entries[i].name, name) == 0) return &nt_camp_atlas_entries[i];",
+        "    return NULL;",
+        "}",
         "const NtPortalAtlasEntry *nt_portal_atlas_find(const char *name)",
         "{",
         "    size_t i;",
@@ -1990,7 +2612,13 @@ const NtBossAtlasEntry *nt_boss_atlas_find(uint8_t boss_id);
         f'{wep_fx["laser_start"][0]}, {wep_fx["laser_start"][1]}, '
         f'{wep_fx["laser_end"][0]}, {wep_fx["laser_end"][1]}, '
         f'{wep_fx["lightning_spawn"][0]}, {wep_fx["lightning_spawn"][1]}, '
-        f'{wep_fx["lightning_hit"][0]}, {wep_fx["lightning_hit"][1]}}};',
+        f'{wep_fx["lightning_hit"][0]}, {wep_fx["lightning_hit"][1]}, '
+        f'{wep_fx["feather"][0]}, {wep_fx["feather"][1]}, '
+        f'{wep_fx["leaf"][0]}, {wep_fx["leaf"][1]}, '
+        f'{wep_fx["shot_shell"][0]}, {wep_fx["shot_shell"][1]}, '
+        f'{wep_fx["wep_swap"][0]}, {wep_fx["wep_swap"][1]}, '
+        f'{wep_fx["heavy_shell"][0]}, {wep_fx["heavy_shell"][1]}, '
+        f'{wep_fx["popo_explosion"][0]}, {wep_fx["popo_explosion"][1]}}};',
         f'const NtMutationAtlas nt_mutation_atlas = {{"romfs:/gfx/nt3ds_mutations.t3x", '
         + ", ".join(f'{mut_atlas[k][0]}, {mut_atlas[k][1]}' for k, _ in mut_specs) + "};",
         'const char *const nt_font_atlas_romfs_path = "romfs:/gfx/nt3ds_font.t3x";',

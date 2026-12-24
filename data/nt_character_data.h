@@ -15,7 +15,10 @@ typedef enum NtRaceId {
     NT_RACE_CHICKEN = 9,
     NT_RACE_REBEL = 10,
     NT_RACE_HORROR = 11,
-    NT_RACE_ROGUE = 12
+    NT_RACE_ROGUE = 12,
+    NT_RACE_BIGDOG = 13,   /* not playable */
+    NT_RACE_SKELETON = 14, /* Melting dying on a ReviveCircle */
+    NT_RACE_FROG = 15      /* a run started with the Golden Frog Pistol */
 } NtRaceId;
 
 typedef struct NtPlayableCharacter {

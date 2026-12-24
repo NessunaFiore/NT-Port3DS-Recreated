@@ -77,6 +77,32 @@ static void test_spawn_rules_destructible_and_debris(void) {
             assert(s_wp.detail_count > 0u);
         }
 
+        /* A slash that stays over a prop hurts it once per 6 ticks (scr_can_hit). */
+        for (i = 0; i < NT_WORLD_PROP_CAPACITY; ++i) {
+            NtWorldProp *q = &s_wp.prop_storage[i];
+            int32_t before;
+            if (!s_wp.prop_used[i] || !q->def->destructible || q->hp < 2 ||
+                strcmp(q->def->name, "BigGeneratorInactive") == 0) continue;
+            before = q->hp;
+            q->hurt_timer = 0u;
+            s_wp.respect_inframes = true;
+            (void)nt_world_props_damage_circle(&s_wp, q->x, q->y, 1.0f, 1, 77u);
+            (void)nt_world_props_damage_circle(&s_wp, q->x, q->y, 1.0f, 1, 77u);
+            s_wp.respect_inframes = false;
+            assert(q->hp >= before - 1);
+            break;
+        }
+
+        /* SmallGenerator/Create_0: raddrop = 5, dropped by prop/Destroy_0. */
+        for (i = 0; i < NT_WORLD_PROP_CAPACITY; ++i) {
+            NtWorldProp *g = &s_wp.prop_storage[i];
+            NtPropHitResult gr;
+            if (!s_wp.prop_used[i] || strcmp(g->def->name, "SmallGenerator") != 0) continue;
+            gr = nt_world_props_damage_circle(&s_wp, g->x, g->y, 1.0f, g->hp + 10, 77u);
+            assert(gr.destroyed && gr.raddrop == 5u);
+            break;
+        }
+
         /* Damage and destroy the first destructible prop, verify dead + NtRing debris */
         for (i = 0; i < NT_WORLD_PROP_CAPACITY; ++i) {
             NtWorldProp *p = &s_wp.prop_storage[i];
@@ -90,6 +116,19 @@ static void test_spawn_rules_destructible_and_debris(void) {
         }
         nt_world_props_step(&s_wp);
     }
+}
+
+/* Regression: the Venus car was lost when the pool was full or a chest cleared its spot. */
+static void test_required_prop_survives_full_pool(void) {
+    static uint16_t xs[NT_WORLD_PROP_CAPACITY], ys[NT_WORLD_PROP_CAPACITY];
+    NtWorldProp *car;
+    size_t i;
+    for (i = 0; i < NT_WORLD_PROP_CAPACITY; ++i) { xs[i] = (uint16_t)(i % 12u); ys[i] = (uint16_t)(i / 12u); }
+    nt_world_props_init(&s_wp);
+    nt_world_props_populate_vault_statues(&s_wp, xs, ys, (uint8_t)NT_WORLD_PROP_CAPACITY, 0.0f);
+    car = nt_world_props_require(&s_wp, "CarVenus", 900.0f, 900.0f);
+    assert(car && car->x == 900.0f && car->y == 900.0f);
+    assert(nt_world_props_require(&s_wp, "CarVenus", 16.0f, 16.0f) == car);
 }
 
 static void test_3ds_population_ceiling_and_spacing(void) {
@@ -113,7 +152,7 @@ static void test_3ds_population_ceiling_and_spacing(void) {
             cfg.width, cfg.area_id, 1u, 3u, 0u, cfg.seed));
         /* Must stay comfortably under NT_GAME_ENEMY_CAPACITY with 0 queued pop-up */
         assert(nt_game_queued_enemies(&s_game) == 0u);
-        assert(nt_game_logical_enemies(&s_game) <= 28u);
+        assert(nt_game_logical_enemies(&s_game) <= NT_GAME_ENEMY_CAPACITY - 12u); /* one branch may add 4 */
         assert(nt_game_logical_enemies(&s_game) >= 3u);
     }
 }
@@ -150,11 +189,51 @@ static void test_scorch_debris_and_projectile_release(void) {
     assert(nt_game_live_projectiles(&s_game) == 0u);
 }
 
+/* BigGenerator.team = team_enemy: enemy-team shots fail scr_can_hit and pass through; player shots hit. */
+static void test_hostile_shots_cannot_hurt_generators(void) {
+    NtWorldProp *gen;
+    NtPropHitResult hr;
+    nt_world_props_init(&s_wp);
+    gen = nt_world_props_require(&s_wp, "BigGeneratorInactive", 400.0f, 400.0f);
+    assert(gen);
+    s_wp.throne_generators_active = true;
+    s_wp.hostile_source = true;
+    hr = nt_world_props_damage_circle(&s_wp, 400.0f, 400.0f, 5.0f, 50, 11u);
+    s_wp.hostile_source = false;
+    assert(!hr.hit);
+    assert(gen->hp > 0 && !gen->dead);
+    hr = nt_world_props_damage_circle(&s_wp, 400.0f, 400.0f, 5.0f, 50, 11u);
+    assert(hr.hit);
+}
+
+/* Laser/Collision_hitme: a beam reaches the destructible props on its line, and only those. */
+static void test_beam_targets_follow_the_line(void) {
+    float out[8][2];
+    size_t n;
+    float x, y;
+    NtWorldProp *gen;
+    nt_world_props_init(&s_wp);
+    gen = nt_world_props_require(&s_wp, "BigGeneratorInactive", 400.0f, 400.0f);
+    assert(gen);
+    x = gen->x; y = gen->y + 20.0f; /* inside its mask */
+    n = nt_world_props_beam_targets(&s_wp, x - 300.0f, y, x + 300.0f, y, 3.0f, out, 8u);
+    assert(n == 1u); /* across it */
+    n = nt_world_props_beam_targets(&s_wp, x - 300.0f, y, x - 100.0f, y, 3.0f, out, 8u);
+    assert(n == 0u); /* a short beam that stops before it */
+    n = nt_world_props_beam_targets(&s_wp, x - 300.0f, y + 400.0f, x + 300.0f, y + 400.0f, 3.0f, out, 8u);
+    assert(n == 0u); /* a parallel beam far below */
+    n = nt_world_props_beam_targets(&s_wp, x + 10.0f, y - 300.0f, x + 10.0f, y + 300.0f, 3.0f, out, 8u);
+    assert(n == 1u); /* straight down the column */
+}
+
 int main(void) {
+    test_beam_targets_follow_the_line();
     test_gallery_lists_all_props_and_atlases();
     test_spawn_rules_destructible_and_debris();
+    test_required_prop_survives_full_pool();
     test_3ds_population_ceiling_and_spacing();
     test_scorch_debris_and_projectile_release();
+    test_hostile_shots_cannot_hurt_generators();
     printf("test_world_props: all checks passed\n");
     return 0;
 }

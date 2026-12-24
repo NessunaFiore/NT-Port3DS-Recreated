@@ -86,12 +86,12 @@ static void test_styleb_rules_by_area(void) {
 
     memset(tiles, NT_TILE_FLOOR, sizeof(tiles));
 
-    /* Excluded areas: Campfire (0), Vault (100), Crib (107), Palace 7-3 */
+    /* Excluded areas: Campfire (0), Vault (100), Palace 7-3 */
     {
-        const int16_t excl_areas[4] = {0, 100, 107, 7};
-        const uint8_t excl_subs[4] = {1, 1, 1, 3};
+        const int16_t excl_areas[3] = {0, 100, 7};
+        const uint8_t excl_subs[3] = {1, 1, 3};
         int a;
-        for (a = 0; a < 4; ++a) {
+        for (a = 0; a < 3; ++a) {
             assert(nt_world_tiles_build(&wt, tiles, 16, 16, excl_areas[a], excl_subs[a], 99u,
                 fmeta, sizeof(fmeta), skind, sizeof(skind), smeta, sizeof(smeta)));
             styleb_count = 0;
@@ -102,6 +102,16 @@ static void test_styleb_rules_by_area(void) {
         }
     }
 
+    /* The Crib (107) does roll styleb: FloorMaker/Create_0.gml only clears it in the Vault and
+       in the final arenas, and sprFloor107B exists. */
+    assert(nt_world_tiles_build(&wt, tiles, 16, 16, 107, 1, 99u,
+        fmeta, sizeof(fmeta), skind, sizeof(skind), smeta, sizeof(smeta)));
+    styleb_count = 0;
+    for (i = 0; i < 16 * 16; ++i) {
+        if (fmeta[i] & NT_FLOOR_META_STYLEB_BIT) styleb_count++;
+    }
+    assert(styleb_count > 0);
+
     /* Cursed Caves (104): styleb should appear on ~50% of 4x4 blocks */
     assert(nt_world_tiles_build(&wt, tiles, 16, 16, 104, 1, 42u,
         fmeta, sizeof(fmeta), skind, sizeof(skind), smeta, sizeof(smeta)));
@@ -110,6 +120,37 @@ static void test_styleb_rules_by_area(void) {
         if (fmeta[i] & NT_FLOOR_META_STYLEB_BIT) styleb_count++;
     }
     assert(styleb_count > 0 && styleb_count < 16 * 16);
+}
+
+/* In the desert the second floor style follows the FloorMakers, not square blocks. */
+static void test_styleb_follows_makers(void) {
+    static uint8_t tiles[64 * 64], flags[64 * 64], fmeta[64 * 64];
+    static uint8_t skind[128 * 128], smeta[128 * 128];
+    static NtLevelGenMaker makers[64];
+    NtLevelGenConfig config;
+    NtLevelGenResult result;
+    NtWorldTiles wt;
+    uint32_t seed;
+    unsigned styled = 0u, total = 0u;
+    size_t i;
+
+    memset(&config, 0, sizeof(config));
+    config.width = 64; config.height = 64; config.area_id = 1; config.subarea = 1;
+    for (seed = 1u; seed <= 20u; ++seed) {
+        config.seed = seed;
+        if (!nt_levelgen_generate(&config, tiles, sizeof(tiles), flags, sizeof(flags),
+                makers, 64u, &result)) continue;
+        assert(nt_world_tiles_build(&wt, tiles, 64, 64, 1, 1, seed,
+            fmeta, sizeof(fmeta), skind, sizeof(skind), smeta, sizeof(smeta)));
+        nt_world_tiles_apply_styleb(&wt, flags);
+        for (i = 0; i < sizeof(tiles); ++i) {
+            const bool styleb = (fmeta[i] & NT_FLOOR_META_STYLEB_BIT) != 0;
+            assert(styleb == (tiles[i] == NT_TILE_FLOOR && (flags[i] & NT_CANDIDATE_STYLEB)));
+            styled += styleb;
+            total += tiles[i] == NT_TILE_FLOOR;
+        }
+    }
+    assert(styled > 0u && styled < total / 2u);
 }
 
 static void test_area_bg_colors(void) {
@@ -213,6 +254,7 @@ static void test_terrain_destruction_etapa_e(void) {
 int main(void) {
     test_single_floor_ring_and_lrwh();
     test_styleb_rules_by_area();
+    test_styleb_follows_makers();
     test_area_bg_colors();
     test_levelgen_integration_and_camera_clamp();
     test_terrain_destruction_etapa_e();

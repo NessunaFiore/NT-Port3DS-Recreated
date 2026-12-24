@@ -13,7 +13,11 @@ enum {
     NT_CANDIDATE_CHEST = 2u,
     NT_CANDIDATE_ENEMY = 4u,
     NT_CANDIDATE_EXIT = 8u,
-    NT_CANDIDATE_SERVER = 16u
+    NT_CANDIDATE_SERVER = 16u,
+    NT_CANDIDATE_STYLEB = 32u, /* Floor laid by a styleb FloorMaker */
+    /* scrMakeFloor.gml chest makers. NT_CANDIDATE_CHEST alone marks a RadChest. */
+    NT_CANDIDATE_MARK_WEAPON = 64u,
+    NT_CANDIDATE_MARK_AMMO = 128u
 };
 
 typedef struct NtLevelGenConfig {
@@ -22,12 +26,14 @@ typedef struct NtLevelGenConfig {
     uint8_t subarea;
     uint16_t loops;
     uint32_t seed;
+    uint8_t vault_statues; /* Vault (100) only: 0, 2 or 4 statue rooms */
 } NtLevelGenConfig;
 
 typedef struct NtLevelGenMaker {
     int16_t x, y;
     int16_t direction;
     uint8_t active;
+    uint8_t styleb;
 } NtLevelGenMaker;
 
 typedef struct NtLevelGenResult {
@@ -39,8 +45,8 @@ typedef struct NtLevelGenResult {
     uint8_t subarea;
     uint16_t struct_x0, struct_y0; /* Crib lowx/lowy, Vault altar cx/cy, Palace 7-3 / HQ 106-3 origin */
     uint16_t struct_x1, struct_y1; /* Crib highx/highy */
-    uint16_t vault_statue_x[2];    /* Vault (100): 2 VaultStatue cells at 128px (CrownPickup/Create_0.gml:41-50) */
-    uint16_t vault_statue_y[2];
+    uint16_t vault_statue_x[4];    /* Vault (100): VaultStatue cells at 128px (CrownPickup/Create_0.gml:37-50) */
+    uint16_t vault_statue_y[4];
     uint8_t vault_statue_count;
 } NtLevelGenResult;
 

@@ -43,7 +43,7 @@ int main(void)
     maggot_extent[0] = maggot->mask_left; maggot_extent[1] = maggot->mask_right;
     maggot_extent[2] = maggot->mask_top; maggot_extent[3] = maggot->mask_bottom;
     for (seed = 1; seed <= 200; ++seed) {
-        NtLevelGenConfig config = { W, H, 1, 1, 0, seed };
+        NtLevelGenConfig config = { W, H, 1, 1, 0, seed, 0u };
         NtLevelGenResult result;
         NtGameInput input;
         NtEntity *player;

@@ -54,6 +54,7 @@ static void check_level_invariants(const NtAreaParams *ap, uint16_t loops, uint3
     cfg.subarea = (uint8_t)ap->subarea;
     cfg.loops = loops;
     cfg.seed = seed;
+    cfg.vault_statues = 2u; /* 2nd-visit layout: two statue rooms */
 
     assert(nt_levelgen_generate(&cfg, s_tiles, sizeof(s_tiles),
         s_cand, sizeof(s_cand), s_makers, 64u, &res));
@@ -101,14 +102,14 @@ static void check_level_invariants(const NtAreaParams *ap, uint16_t loops, uint3
         }
     }
 
-    /* INV-6: styleb rules (0% in 0, 100, 107, 7-3, 106-3) */
+    /* INV-6: styleb rules (0% in 0, 100, 7-3, 106-3) */
     for (i = 0; i < MAP_CELLS; ++i) {
         if (s_tiles[i] == NT_TILE_FLOOR) {
             ++floor_cnt;
             if (s_floor_meta[i] & NT_FLOOR_META_STYLEB_BIT) ++styleb_cnt;
         }
     }
-    if (ap->area_id == 0 || ap->area_id == 100 || ap->area_id == 107 ||
+    if (ap->area_id == 0 || ap->area_id == 100 ||
         ((ap->area_id == 7 || ap->area_id == 106) && ap->subarea == 3u)) {
         assert(styleb_cnt == 0u);
     }
@@ -144,7 +145,9 @@ static void check_level_invariants(const NtAreaParams *ap, uint16_t loops, uint3
             psx = (int)(px / 16.0f);
             psy = (int)(py / 16.0f);
             if (strcmp(s_props.prop_storage[i].def->name, "Trap") != 0 &&
-                strcmp(s_props.prop_storage[i].def->name, "BigGeneratorInactive") != 0) {
+                strcmp(s_props.prop_storage[i].def->name, "BigGeneratorInactive") != 0 &&
+                /* FloorMaker/Create_0.gml:85 hangs BigTV above the north alcove. */
+                strcmp(s_props.prop_storage[i].def->name, "BigTV") != 0) {
                 assert(!nt_world_sub_is_wall(&wt, psx, psy));
             }
             for (j = i + 1u; j < NT_WORLD_PROP_CAPACITY; ++j) {
@@ -218,6 +221,10 @@ static void check_level_invariants(const NtAreaParams *ap, uint16_t loops, uint3
             is_chest_entity = (strcmp(en, "RadChest") == 0 || strcmp(en, "RadChestBig") == 0 ||
                 strcmp(en, "RadMaggotChest") == 0 || strcmp(en, "Mimic") == 0 ||
                 strcmp(en, "WepMimic") == 0 || strcmp(en, "SuperMimic") == 0);
+            if (hypotf(ent->x - start_px, ent->y - start_py) < (is_chest_entity ? 47.5f : min_enemy_d))
+                fprintf(stderr, "INV-5b area %d-%u L%u seed 0x%lx: %s a %.1f px\n", (int)ap->area_id,
+                    (unsigned)ap->subarea, (unsigned)loops, (unsigned long)seed, en,
+                    (double)hypotf(ent->x - start_px, ent->y - start_py));
             assert(hypotf(ent->x - start_px, ent->y - start_py) >= (is_chest_entity ? 47.5f : min_enemy_d));
         }
     }
@@ -246,7 +253,8 @@ static void test_etapa_c_regressions(void) {
         assert(f_hi == 10u);
     }
 
-    /* 4. RatkingRage does NOT self-destruct while in IDLE (walk_ticks == 0), only in WALK! */
+    /* 4. RatkingRage never self-destructs: RatkingRage/Alarm_1.gml and Other_10.gml
+          have no timer (the previous test codified a port-only 180-tick fuse). */
     {
         NtGameInput in;
         NtGameEnemy *rage = NULL;
@@ -263,18 +271,9 @@ static void test_etapa_c_regressions(void) {
             }
         }
         assert(rage != NULL);
-        rage->ammo = 5u;
-        rage->walk_ticks = 0u;
-        rage->alarm_ticks = 200u; /* Stay in IDLE for 10 ticks */
-        for (t = 0; t < 10u; ++t) nt_game_step(&s_game, in);
-        assert(s_game.enemy_used[rage_idx] && !rage->dead && rage->ammo == 5u); /* Must NOT tick down in IDLE! */
-
-        /* Now enter WALK (charge): must tick down, explode, and spawn 5 FastRats! */
-        rage->walk_ticks = 40u;
-        for (t = 0; t < 6u; ++t) nt_game_step(&s_game, in);
-        assert(!s_game.enemy_used[rage_idx] || rage->dead ||
-            !rage->source || strcmp(rage->source->name, "RatkingRage") != 0);
-        assert(nt_game_live_enemies(&s_game) >= 5u);
+        for (t = 0; t < 400u; ++t) nt_game_step(&s_game, in);
+        assert(s_game.enemy_used[rage_idx] && !rage->dead &&
+            strcmp(rage->source->name, "RatkingRage") == 0);
     }
 
     /* 5. Turret fires after emerging from underground (Turret/Alarm_1.gml:6 -> Alarm_2) */

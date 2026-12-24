@@ -64,12 +64,31 @@ const NtUltraData nt_ultra_data[NT_ULTRA_COUNT] = {
     { 12u, 1u, 33u, "ROGUE", "SUPER PORTAL STRIKE", "DOUBLE PORTAL STRIKE CAPACITY",
       "SUPER PORTAL STRIKE", "DOBLE CAPACIDAD PORTAL STRIKE", "objects/RogueAmmo/Collision_Player.gml:7" },
     { 12u, 2u, 34u, "ROGUE", "SUPER BLAST ARMOR", "BIGGER BLAST ARMOR",
-      "SUPER BLAST ARMOR", "BLAST ARMOR MAS POTENTE", "scripts/scrPlayerProcTakeDamage/scrPlayerProcTakeDamage.gml:39" }
+      "SUPER BLAST ARMOR", "BLAST ARMOR MAS POTENTE", "scripts/scrPlayerProcTakeDamage/scrPlayerProcTakeDamage.gml:39" },
+    /* 14. Skeleton, 15. Frog */
+    { 14u, 1u, 39u, "SKELETON", "REDEMPTION", "BACK IN THE FLESH",
+      "REDEMPTION", "DE VUELTA A LA CARNE", "scripts/scrUltras/scrUltras.gml:295" },
+    { 14u, 2u, 40u, "SKELETON", "DAMNATION", "FAST RECHARGE AFTER USING BLOOD GAMBLE",
+      "DAMNATION", "RECARGA RAPIDA TRAS BLOOD GAMBLE", "scripts/scrPowers/scrPowers.gml:392" },
+    { 15u, 1u, 42u, "FROG", "DISTANCE", "RADIATION CREATES TOXIC GAS",
+      "DISTANCE", "LA RADIACION CREA GAS TOXICO", "objects/Rad/Create_0.gml:14" },
+    { 15u, 2u, 43u, "FROG", "INTIMACY", "CONTINUOUSLY SPREAD TOXIC GAS",
+      "INTIMACY", "EXPULSA GAS TOXICO SIN PARAR", "objects/Player/Step_0.gml:641" }
+};
+
+/* Race.CoopUltra = 0 (scrRaces.gml:3). Names and texts are the shipped lang.csv ones ("Races,0:Ultra:N"):
+   icon 1 reads BLOOD BOND and icon 2 GUN BOND, although scrUltras.gml names them the other way round. */
+const NtUltraData nt_coop_ultras[2] = {
+    { 0u, 1u, 0u, "CO-OP", "BLOOD BOND", "HP PICKUPS ARE SHARED",
+      "VINCULO DE SANGRE", "LAS RECOMP. DE PS SE COMPARTEN", "lang.csv:Races,0:Ultra:1; AmmoPickup/HPPickup Collision_Player.gml" },
+    { 0u, 2u, 1u, "CO-OP", "GUN BOND", "AMMO PICKUPS ARE SHARED",
+      "VINCULO DE PISTOLA", "LAS RECOMP. DE MUN. SE COMPARTEN", "lang.csv:Races,0:Ultra:2; scrPlayerCountBlood.gml" }
 };
 
 const NtUltraData *nt_ultra_find(uint8_t race_id, uint8_t ultra_num)
 {
     size_t i;
+    if (race_id == 0u) return ultra_num >= 1u && ultra_num <= 2u ? &nt_coop_ultras[ultra_num - 1u] : 0;
     for (i = 0u; i < NT_ULTRA_COUNT; ++i) {
         if (nt_ultra_data[i].race_id == race_id && nt_ultra_data[i].ultra_num == ultra_num)
             return &nt_ultra_data[i];
@@ -81,6 +100,7 @@ uint8_t nt_ultra_count_for_race(uint8_t race_id)
 {
     uint8_t count = 0u;
     size_t i;
+    if (race_id == 0u) return 2u;
     for (i = 0u; i < NT_ULTRA_COUNT; ++i) {
         if (nt_ultra_data[i].race_id == race_id) ++count;
     }

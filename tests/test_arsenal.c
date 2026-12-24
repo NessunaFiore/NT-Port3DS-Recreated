@@ -45,7 +45,7 @@ static void test_arsenal_table_and_weapon_room(void)
 {
     size_t i, total_by_class = 0u;
     uint8_t cls;
-    assert(nt_arsenal_weapon_count == 121u); /* 119 Revisión 4 + Chicken Sword + Rogue Rifle (Hito 8) */
+    assert(nt_arsenal_weapon_count == 123u); /* 121 + Rusty Revolver and Frog Pistol (ProtoChest) */
     assert(nt_slice_weapon_count == 7u);
     assert(NT_GAME_PROJECTILE_CAPACITY >= 256u);
     assert(NT_GAME_DECOR_CAPACITY >= 96u);
@@ -322,8 +322,8 @@ static void test_etapa_d_direct_bullets_shells_and_hq_variation(void)
     {
         static uint8_t t1[64u * 64u], t2[64u * 64u], f1[64u * 64u], f2[64u * 64u];
         static NtLevelGenMaker m1[64u], m2[64u];
-        NtLevelGenConfig c1 = {64u, 64u, 106, 1u, 0u, 0x111111u};
-        NtLevelGenConfig c2 = {64u, 64u, 106, 1u, 0u, 0x999999u};
+        NtLevelGenConfig c1 = {64u, 64u, 106, 1u, 0u, 0x111111u, 0u};
+        NtLevelGenConfig c2 = {64u, 64u, 106, 1u, 0u, 0x999999u, 0u};
         NtLevelGenResult r1, r2;
         assert(nt_levelgen_generate(&c1, t1, sizeof(t1), f1, sizeof(f1), m1, 64u, &r1));
         assert(nt_levelgen_generate(&c2, t2, sizeof(t2), f2, sizeof(f2), m2, 64u, &r2));
@@ -470,12 +470,21 @@ static void test_etapa_efg_golden_nuke_and_etapa_h(void)
         const NtWeaponData *dw = nt_arsenal_weapon_by_id(wid);
         assert(dw != NULL && !dw->is_golden && dw->drop_area == 0);
     }
-    /* Mansion (103) allows Golden weapon drops */
+    /* scrDecideWep.gml: golden weapons drop by their own tier, in any area (the old
+       version of this test expected an area whitelist the original does not have). */
     g_game.current_area_id = 103;
     g_game.level_hard = 6u;
+    for (t = 0; t < 120; ++t)
+        assert(!nt_arsenal_weapon_by_id(nt_game_decide_weapon(&g_game, 0, false))->is_golden);
+    g_game.current_area_id = 1;
+    for (t = 0; t < 400; ++t) {
+        g_game.level_hard = 30u; /* a looped run */
+        { const uint16_t id = nt_game_decide_weapon(&g_game, 0, false);
+          assert(id != 122u && id != 123u); } /* golden nuke/disc: Hard Mode only */
+    }
     {
         bool saw_golden = false;
-        for (t = 0; t < 120; ++t) {
+        for (t = 0; t < 600; ++t) {
             const NtWeaponData *dw = nt_arsenal_weapon_by_id(nt_game_decide_weapon(&g_game, 0, false));
             if (dw && dw->is_golden) { saw_golden = true; break; }
         }
@@ -579,7 +588,10 @@ static void test_rev4_etapa_d_and_e(void)
     NtEntity *pl;
     size_t i, slot;
     /* 1. Unified explosion table matches GML values */
-    assert(nt_explosion_data[NT_EXPLO_NORMAL].radius == 24.0f && nt_explosion_data[NT_EXPLO_NORMAL].damage == 5.0f && nt_explosion_data[NT_EXPLO_NORMAL].leaves_scorch == 1u);
+    /* Radius is half the GML collision mask (mskExplosion 64x64 -> 32, mskPopoExplo 96x96 -> 48);
+       an earlier version of this test used the 48 px sprite (24), which is not the hitbox. */
+    assert(nt_explosion_data[NT_EXPLO_POPO].radius == 48.0f && nt_explosion_data[NT_EXPLO_GREEN].radius == 32.0f);
+    assert(nt_explosion_data[NT_EXPLO_NORMAL].radius == 32.0f && nt_explosion_data[NT_EXPLO_NORMAL].damage == 5.0f && nt_explosion_data[NT_EXPLO_NORMAL].leaves_scorch == 1u);
     assert(nt_explosion_data[NT_EXPLO_SMALL].radius == 12.0f && nt_explosion_data[NT_EXPLO_SMALL].leaves_scorch == 0u);
     assert(nt_explosion_data[NT_EXPLO_GREEN].damage == 12.0f && nt_explosion_data[NT_EXPLO_GREEN].leaves_scorch == 1u);
     assert(nt_explosion_data[NT_EXPLO_POPO].damage == 8.0f && nt_explosion_data[NT_EXPLO_POPO].leaves_scorch == 0u && nt_explosion_data[NT_EXPLO_POPO].clears_enemy_proj == 1u);
@@ -636,6 +648,40 @@ static void test_rev4_etapa_d_and_e(void)
     }
 }
 
+/* Slugs rub to a stop and fade; in a one-tile gap they must neither hang nor enter the wall. */
+static void test_slug_bounces_and_dies_in_tight_walls(void)
+{
+    static const float angles[] = {0.0f, 30.0f, 45.0f, 60.0f, 90.0f, 135.0f, 225.0f, 315.0f};
+    size_t a, i;
+    unsigned x, y;
+    for (a = 0u; a < sizeof(angles) / sizeof(angles[0]); ++a) {
+        NtGameInput inp = {0};
+        int t;
+        memset(g_tiles, NT_TILE_WALL, sizeof(g_tiles));
+        for (x = 3u; x < 7u; ++x) g_tiles[5u * 16u + x] = NT_TILE_FLOOR;
+        for (y = 4u; y < 7u; ++y) g_tiles[y * 16u + 5u] = NT_TILE_FLOOR;
+        nt_game_init(&g_game, 0x51A6u + (unsigned)a);
+        nt_game_set_level(&g_game, g_tiles, 16u, 16u, 5u, 5u);
+        (void)equip_arsenal_by_symbol(&g_game, "wep_slugger");
+        inp.aim_valid = true;
+        inp.aim_degrees = angles[a];
+        inp.fire_pressed = true;
+        nt_game_step(&g_game, inp);
+        inp.fire_pressed = false;
+        assert(nt_game_live_projectiles(&g_game) > 0u);
+        for (t = 0; t < 90; ++t) {
+            nt_game_step(&g_game, inp);
+            for (i = 0; i < NT_GAME_PROJECTILE_CAPACITY; ++i) {
+                const NtGameProjectile *p = &g_game.projectile_storage[i];
+                if (!g_game.projectile_used[i]) continue;
+                assert(g_tiles[(unsigned)(p->y / NT_GAME_TILE_SIZE) * 16u +
+                    (unsigned)(p->x / NT_GAME_TILE_SIZE)] != NT_TILE_WALL);
+            }
+        }
+        assert(nt_game_live_projectiles(&g_game) == 0u);
+    }
+}
+
 int main(void)
 {
     test_arsenal_table_and_weapon_room();
@@ -646,6 +692,7 @@ int main(void)
     test_etapa_efg_golden_nuke_and_etapa_h();
     test_rev4_etapa_b_and_c();
     test_rev4_etapa_d_and_e();
+    test_slug_bounces_and_dies_in_tight_walls();
     printf("test_arsenal: PASS (all 119 weapons, 5 Desert rooms, Rev 4 Etapas B-E)\n");
     return 0;
 }

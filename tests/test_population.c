@@ -27,6 +27,7 @@ static uint32_t population_once(unsigned subarea, unsigned seed,
     NtLevelGenResult result;
     uint32_t h = 2166136261u;
     size_t i;
+    memset(&config, 0, sizeof(config));
     config.width = W; config.height = H; config.area_id = 1;
     config.subarea = (uint8_t)subarea; config.loops = 0;
     config.seed = nt_level_seed(seed, 1, (uint8_t)subarea, 0);

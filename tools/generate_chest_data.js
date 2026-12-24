@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const portDir = path.resolve(__dirname, '..');
-const repo = path.resolve(portDir, '..', 'nt-recreated-public');
+const repo = path.resolve(portDir, 'ref');
 const out = path.join(portDir, 'data');
 const read = p => fs.readFileSync(path.join(repo, p), 'utf8');
 const line = (s, i) => s.slice(0, i).split(/\r?\n/).length;

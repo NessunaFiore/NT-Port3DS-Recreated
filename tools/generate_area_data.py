@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 PORT_DIR = Path(__file__).resolve().parents[1]
-REPO = PORT_DIR.parent / "nt-recreated-public"
+REPO = PORT_DIR / "ref"
 MACROS = REPO / "scripts/macros_general/macros_general.gml"
 AREA_SCRIPT = REPO / "scripts/scrArea/scrArea.gml"
 OUT_H = PORT_DIR / "include/nt_area_params.h"

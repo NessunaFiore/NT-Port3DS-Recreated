@@ -23,7 +23,7 @@ static void check_hud(NtHudData *data)
 int main(void)
 {
     NtGame game;
-    NtLevelGenConfig cfg = { W, H, 1, 1, 0, 0x1234u };
+    NtLevelGenConfig cfg = { W, H, 1, 1, 0, 0x1234u, 0u };
     NtLevelGenResult level;
     NtHudData data;
     NtGameInput input;

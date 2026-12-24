@@ -6,7 +6,7 @@
 
 /* All 25 Ultra Mutations for the 12 playable characters (11x2 + Horrorx3).
  * Source: scripts/scrUltras/scrUltras.gml:57-168 & objects/UltraIcon/Draw_0.gml:22-38. */
-#define NT_ULTRA_COUNT 25u
+#define NT_ULTRA_COUNT 29u
 
 typedef struct NtUltraData {
     uint8_t race_id;        /* 1..12 matching NtCharacterRaceId */
@@ -21,6 +21,8 @@ typedef struct NtUltraData {
 } NtUltraData;
 
 extern const NtUltraData nt_ultra_data[NT_ULTRA_COUNT];
+/* The two co-op ultras (race 0): icon frame = sprCoopSkillIcon frame (ultra_num - 1). */
+extern const NtUltraData nt_coop_ultras[2];
 
 const NtUltraData *nt_ultra_find(uint8_t race_id, uint8_t ultra_num);
 uint8_t nt_ultra_count_for_race(uint8_t race_id);

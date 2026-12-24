@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const portDir = path.resolve(__dirname, '..');
-const repo = path.resolve(portDir, '..', 'nt-recreated-public');
+const repo = path.resolve(portDir, 'ref');
 const out = path.join(portDir, 'data');
 const read = p => fs.readFileSync(path.join(repo, p), 'utf8');
 const exists = p => fs.existsSync(path.join(repo, p));
@@ -167,6 +167,7 @@ const dynamicVariants = [
   ['RadChest', 1],
   ['RadMaggotChest', 1],
   ['SnowMan', 5],
+  ['TutorialTarget', 1],
   ['ToxicBarrel', 2],
   ['WaterMine', 101],
   ['CrownGuardian', 100],
@@ -184,7 +185,7 @@ primaryAreaOf['Raven'] = 3;
 function classifyFamily(name) {
   if (name === 'Barrel' || name === 'GoldBarrel' || name === 'ToxicBarrel' ||
       name === 'RadChest' || name === 'RadMaggotChest' || name === 'SnowMan' ||
-      name === 'WaterMine')
+      name === 'WaterMine' || name === 'TutorialTarget')
     return 'NT_ENEMY_FAMILY_PROP';
   if (name === 'Maggot' || name === 'RadMaggot') return 'NT_ENEMY_FAMILY_MAGGOT';
   if (name === 'MaggotSpawn' || name === 'BigMaggot') return 'NT_ENEMY_FAMILY_MAGGOT_SPAWNER';
@@ -213,7 +214,7 @@ for (const name of allNames) {
   const isEnemy = inheritsFrom(name, 'enemy') && !inheritsFrom(name, 'bossenemy');
   const isProp = name === 'Barrel' || name === 'GoldBarrel' || name === 'ToxicBarrel' ||
       name === 'RadChest' || name === 'RadMaggotChest' || name === 'SnowMan' ||
-      name === 'WaterMine';
+      name === 'WaterMine' || name === 'TutorialTarget';
   if (!isEnemy && !isProp) continue;
 
   const findNumeric = (eventFile, key) => {
@@ -494,5 +495,13 @@ source.push(`const uint16_t nt_area1_hp_pickup = ${hpPickup}; /* objects/HPPicku
 
 fs.mkdirSync(out, { recursive: true });
 fs.writeFileSync(path.join(out, 'nt_enemy_data.h'), header);
+/* Hand-tuned rows the GML scan cannot reproduce: they replace the generated row, or are added. */
+for (const row of fs.readFileSync(path.join(__dirname, 'enemy_data_overrides.txt'), 'utf8').split(/\r?\n/)) {
+  if (!row || row[0] === '#') continue;
+  const key = row.slice(0, row.indexOf(',') + 1);
+  const at = source.findIndex(l => l.startsWith(key));
+  if (at >= 0) source[at] = row;
+  else source.splice(source.indexOf('};'), 0, row); /* end of nt_area1_enemy_data */
+}
 fs.writeFileSync(path.join(out, 'nt_enemy_data.c'), source.join('\n'));
 console.log(`Generated ${enemies.length} world enemy records, ${worldSpawns.length} world spawn entries across ${areaBlocks.length} areas, ${dropRecords.length} scrDrop records from GML.`);

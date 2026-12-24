@@ -17,8 +17,15 @@ const NtPlayableCharacter nt_playable_characters[] = {
 };
 const size_t nt_playable_character_count = sizeof(nt_playable_characters) / sizeof(nt_playable_characters[0]);
 
+/* The mutants no menu offers (scrPlayerCreate.gml:105-118). */
+static const NtPlayableCharacter nt_hidden_characters[2] = {
+    {14u, "Skeleton", "SKELETON", "REDEMPTION", "BLOOD GAMBLE", "APUESTA", "BLOOD GAMBLE", 0u, 6u, 15u, 4u, 3.0f, 1.5f, 1.0f, 1u, 0u, 0u, "scripts/scrPlayerCreate/scrPlayerCreate.gml:109-113"},
+    {15u, "Frog", "FROG", "ALWAYS MOVING", "STAND STILL, RELEASE GAS", "GAS", "GAS", 0u, 6u, 15u, 8u, 4.0f, 1.0f, 1.0f, 1u, 0u, 1u, "objects/Player/Step_0.gml:640-690"}
+};
+
 const NtPlayableCharacter *nt_playable_character_by_id(uint8_t race_id)
 {
+    if (race_id == 14u || race_id == 15u) return &nt_hidden_characters[race_id - 14u];
     size_t i;
     for (i = 0; i < nt_playable_character_count; ++i)
         if (nt_playable_characters[i].race_id == race_id) return &nt_playable_characters[i];

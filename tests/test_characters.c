@@ -91,7 +91,7 @@ static void test_ability_state_machine_tap_and_hold(void)
     in.ability_pressed = false;
     {
         unsigned t;
-        for (t = 0; t < 12u; ++t) nt_game_step(&g_game, in);
+        for (t = 0; t < 14u; ++t) nt_game_step(&g_game, in);
     }
     assert(nt_game_player_state(&g_game, 0u)->ability_state == NT_ABILITY_READY);
     /* Hold ability (Eyes Telekinesis) */
@@ -243,7 +243,7 @@ static void test_etapa_c_passives(void)
 static void test_etapa_d_actives(void)
 {
     NtGameInput in;
-    /* 1. Fish Roll moves at max_speed + 1 (5.0) for 9 ticks */
+    /* 1. Fish Roll moves at 6.0 for 14 ticks */
     setup_flat_room();
     nt_game_set_character(&g_game, NT_RACE_FISH);
     memset(&in, 0, sizeof(in));
@@ -251,19 +251,34 @@ static void test_etapa_d_actives(void)
     {
         float x0 = nt_game_player(&g_game)->x;
         nt_game_step(&g_game, in);
-        assert(nt_game_player_state(&g_game, 0u)->roll_ticks == 8u);
-        assert(nt_game_player(&g_game)->x > x0 + 4.0f);
+        assert(nt_game_player_state(&g_game, 0u)->roll_ticks == 13u);
+        assert(nt_game_player(&g_game)->x > x0 + 5.0f);
     }
 
-    /* 2. Crystal Shield starts ONLY on fresh press, blocks damage, and does NOT re-trigger while held! */
+    /* 2. Crystal Shield starts ONLY on fresh press, stops projectiles only, and does NOT re-trigger while held! */
     setup_flat_room();
     nt_game_set_character(&g_game, NT_RACE_CRYSTAL);
     memset(&in, 0, sizeof(in));
     in.ability_pressed = true; in.ability_held = true;
     nt_game_step(&g_game, in);
     assert(nt_game_player_state(&g_game, 0u)->shield_active == 1u);
-    assert(!nt_game_damage_player(&g_game, 5.0f, 0.0f));
-    assert(nt_game_player(&g_game)->hp == 10);
+    {
+        void *slot = NULL;
+        NtHandle ph = nt_pool_alloc(&g_game.projectile_pool, &slot);
+        NtGameProjectile *p = (NtGameProjectile *)slot;
+        assert(ph.index != UINT16_MAX && p != NULL);
+        memset(p, 0, sizeof(*p));
+        p->x = nt_game_player(&g_game)->x + 12.0f;
+        p->y = nt_game_player(&g_game)->y;
+        p->vx = -4.0f;
+        p->hostile = 3u;
+        p->damage = 3.0f;
+        nt_game_step(&g_game, in);
+        assert(nt_game_player(&g_game)->hp == 10);
+        assert(p->hostile == 0u && p->vx > 0.0f && p->damage == 3.0f);
+    }
+    /* Contact and explosions are not projectiles: they still hurt (no invulnerability in GML). */
+    assert(nt_game_damage_player(&g_game, 1.0f, 0.0f));
     /* Hold past max duration (60+ ticks) without releasing -> must expire and NOT auto-restart! */
     in.ability_pressed = false;
     {
@@ -301,6 +316,7 @@ static void test_etapa_d_actives(void)
     in.ability_held = true;
     nt_game_step(&g_game, in);
     assert(g_game.shots_fired >= 1u && g_game.secondary_reload_frames > 0u);
+    assert(g_game.weapon_recoil == 0.0f); /* the second gun has its own kick */
 
     /* 6. Robot Eat Weapon consumes primary, promotes secondary, drops pickup */
     setup_flat_room();
@@ -420,8 +436,127 @@ static void test_etapa_e_f_actives_and_bugfixes(void)
     assert(g_game.allies[0].active == 0u);
 }
 
+/* Character select loadout: crown equipped, golden weapon with its own ammo. */
+static void test_loadout_crown_and_golden_weapon(void)
+{
+    static NtGame game;
+    nt_game_init(&game, 7u);
+    nt_game_set_character(&game, 1u);
+    nt_game_set_loadout(&game, NT_CROWN_NONE, 0u);
+    assert(nt_game_current_weapon(&game)->id ==
+        nt_playable_character_by_id(1u)->starter_weapon_id);
+    nt_game_set_loadout(&game, NT_CROWN_LIFE, 42u); /* golden shotgun */
+    assert(nt_game_has_crown(&game, NT_CROWN_LIFE));
+    assert(nt_game_current_weapon(&game)->id == 42u && game.ammo[2] > 0u);
+    nt_game_set_loadout(&game, NT_CROWN_NONE, 4u); /* not golden: ignored */
+    assert(nt_game_current_weapon(&game)->id == 42u);
+}
+
+/* sleep() of the original: adds up, is capped and is paid one whole tick at a time. */
+static void test_freeze_frames(void)
+{
+    static NtGame game;
+    nt_game_init(&game, 3u);
+    assert(!nt_game_take_freeze_tick(&game, 33u));
+    nt_game_add_freeze(&game, 20u);
+    assert(!nt_game_take_freeze_tick(&game, 33u));
+    nt_game_add_freeze(&game, 20u);
+    assert(nt_game_take_freeze_tick(&game, 33u) && !nt_game_take_freeze_tick(&game, 33u));
+    nt_game_add_freeze(&game, 5000u);
+    assert(game.freeze_ms == NT_GAME_FREEZE_MAX_MS);
+}
+
+/* Revision 6 regressions, values from the GML. */
+static void test_revision6_character_fixes(void)
+{
+    NtGameInput in;
+    unsigned t, ticks;
+    /* C2/C3: roll 14 ticks, shield 38 ticks. */
+    setup_flat_room();
+    nt_game_set_character(&g_game, NT_RACE_CRYSTAL);
+    memset(&in, 0, sizeof(in));
+    in.ability_pressed = true; in.ability_held = true;
+    nt_game_step(&g_game, in);
+    in.ability_pressed = false;
+    for (ticks = 1u; nt_game_player_state(&g_game, 0u)->shield_active && ticks < 80u; ++ticks)
+        nt_game_step(&g_game, in);
+    assert(ticks >= 38u && ticks <= 40u);
+    /* C5: the Horror beam grows: after 100 ticks it costs 4 rads and fires 4 bullets per tick. */
+    setup_flat_room();
+    nt_game_set_character(&g_game, NT_RACE_HORROR);
+    g_game.rad = 1000u;
+    memset(&in, 0, sizeof(in));
+    in.ability_held = true;
+    nt_game_step(&g_game, in);
+    assert(g_game.rad == 999u);
+    for (t = 1u; t < 100u; ++t) nt_game_step(&g_game, in);
+    {
+        const unsigned before = (unsigned)g_game.rad;
+        nt_game_step(&g_game, in);
+        assert(before - (unsigned)g_game.rad == 4u);
+    }
+    assert(g_game.projectile_pool.live + 64u <= NT_GAME_PROJECTILE_CAPACITY);
+    /* C6/I23: five explosions, marker 64 px ahead. */
+    setup_flat_room();
+    nt_game_set_character(&g_game, NT_RACE_ROGUE);
+    memset(&in, 0, sizeof(in));
+    in.aim_valid = true; in.aim_degrees = 0.0f; in.ability_held = true;
+    nt_game_step(&g_game, in);
+    assert(fabsf(g_game.strikes[0].x - nt_game_player(&g_game)->x - 64.0f) < 0.5f);
+    assert(g_game.strikes[0].remaining == 5u);
+    /* I13: Y.V. needs ammo for both shots. */
+    setup_flat_room();
+    nt_game_set_character(&g_game, NT_RACE_VENUZ);
+    g_game.ammo[1] = 1u;
+    memset(&in, 0, sizeof(in));
+    in.ability_pressed = true;
+    nt_game_step(&g_game, in);
+    assert(nt_game_player_state(&g_game, 0u)->ability_uses == 0u);
+    /* I6: a second press does nothing while the seed is in flight. */
+    setup_flat_room();
+    nt_game_set_character(&g_game, NT_RACE_PLANT);
+    memset(&in, 0, sizeof(in));
+    in.ability_pressed = true;
+    nt_game_step(&g_game, in);
+    nt_game_step(&g_game, in);
+    assert(nt_game_player_state(&g_game, 0u)->ability_uses == 1u);
+    /* I18: spawning again restarts the decay of live allies. */
+    setup_flat_room();
+    nt_game_set_character(&g_game, NT_RACE_REBEL);
+    memset(&in, 0, sizeof(in));
+    in.ability_pressed = true;
+    nt_game_step(&g_game, in);
+    g_game.allies[0].decay_ticks = 5u;
+    nt_game_step(&g_game, in);
+    assert(g_game.allies[0].decay_ticks > 100u);
+}
+
+/* Etapa B: the room has something to observe for every ability and the indicator fits. */
+static void test_ability_room(void)
+{
+    uint8_t race;
+    setup_flat_room();
+    for (race = 1u; race <= 12u; ++race) {
+        char es[48], en[48];
+        size_t i, corpses = 0u;
+        nt_game_set_character(&g_game, race);
+        nt_game_setup_ability_test_scene(&g_game);
+        assert(g_game.ability_test_active == 1u && g_game.secondary_weapon_id == 5u);
+        for (i = 0; i < NT_GAME_CORPSE_CAPACITY; ++i)
+            if (g_game.corpse_storage[i].active) ++corpses;
+        assert(corpses == 4u && g_game.pickup_pool.live >= 2u);
+        assert(nt_game_format_ability_debug(&g_game, false, es, sizeof(es)) > 0u);
+        assert(nt_game_format_ability_debug(&g_game, true, en, sizeof(en)) > 0u);
+        assert(strlen(es) <= 40u && strlen(en) <= 40u);
+    }
+}
+
 int main(void)
 {
+    test_ability_room();
+    test_revision6_character_fixes();
+    test_loadout_crown_and_golden_weapon();
+    test_freeze_frames();
     test_12_characters_stats_and_starters();
     test_ability_state_machine_tap_and_hold();
     test_meat_explosion_resolves_immediately_under_ring_saturation();

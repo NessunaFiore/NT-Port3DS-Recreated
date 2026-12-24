@@ -75,6 +75,10 @@ bool nt_world_tiles_build(NtWorldTiles *wt,
     uint8_t *sub_kind, size_t sub_kind_cap,
     uint8_t *sub_meta, size_t sub_meta_cap);
 
+/* Replaces the block approximation of styleb with the cells the FloorMakers laid
+ * (NT_CANDIDATE_STYLEB). Areas without styleb stay plain. */
+void nt_world_tiles_apply_styleb(NtWorldTiles *wt, const uint8_t *candidate_flags);
+
 /* Recomputes NT_SUB_META_BOT_VIS_BIT for a single 16x16 subcell (or whole grid). */
 void nt_world_tiles_refresh_bot_visible(NtWorldTiles *wt, int sx, int sy);
 
@@ -103,6 +107,13 @@ void nt_world_area_bg_color(int16_t area_id, uint8_t *out_r, uint8_t *out_g, uin
  * NT_SUB_META_TOP_HI_BIT (Wall/Create_0.gml:25-30).
  */
 unsigned nt_world_sub_top_frame(uint8_t sub_meta, unsigned top_count);
+
+/*
+ * Wall/Create_0.gml:21-27: topindex is rolled on its own (1/200 -> 3, else choose(0 x7, 1, 2) +
+ * choose(0, 4, 8)), independent of the front frame. The roll is a hash of the cell so no
+ * extra storage is needed; indices past the sprite wrap like GameMaker's image_index.
+ */
+unsigned nt_world_sub_top_frame_at(int sx, int sy, unsigned top_count);
 
 /*
  * Places GML small interior 16x16 Wall obstacles (scrPopProps.gml:11-32) with

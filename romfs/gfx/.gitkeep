@@ -1,1 +1,0 @@
-# Keep romfs/gfx directory structure in Git; compiled .t3x sprite atlases are gitignored.

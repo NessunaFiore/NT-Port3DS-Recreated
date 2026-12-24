@@ -11,13 +11,11 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-GML = ROOT.parent / "nt-recreated-public"
+GML = ROOT / "ref"
 OUT_H = ROOT / "data" / "nt_weapon_data.h"
 OUT_C = ROOT / "data" / "nt_weapon_data.c"
 
-STARTERS_OOS = {
-    "wep_rusty_revolver", "wep_frog_pistol"
-}
+STARTERS_OOS = set()  # rusty revolver and frog pistol: Crown Vault ProtoChest
 CUT_OOS = {
     "wep_sentry_gun", "wep_ion_cannon", "wep_party_gun",
     "wep_dog_spin_attack", "wep_dog_missile"
@@ -98,6 +96,8 @@ SYMBOL_OVERRIDES = {
     "wep_golden_crossbow":        {"proj": "Bolt", "spr": "sprBoltGold", "pat": 0, "pellets": 1, "smin": 24.0, "smax": 24.0, "spread": 0.0, "dmg": 20.0},
     "wep_golden_grenade_launcher":{"proj": "Grenade", "spr": "sprGoldGrenade", "pat": 0, "pellets": 1, "smin": 10.0, "smax": 10.0, "spread": 3.0, "dmg": 15.0},
     "wep_golden_bazooka":         {"proj": "Rocket", "spr": "sprGoldRocket", "pat": 0, "pellets": 1, "smin": 2.0, "smax": 2.0, "spread": 3.0, "dmg": 15.0},
+    "wep_rusty_revolver":         {"proj": "Bullet1", "spr": "sprBullet1", "pat": 0, "pellets": 1, "smin": 16.0, "smax": 16.0, "spread": 4.0, "dmg": 3.0, "recoil": 4.0},
+    "wep_frog_pistol":            {"proj": "EnemyBullet2", "spr": "sprScorpionBullet", "pat": 1, "pellets": 3, "smin": 10.0, "smax": 14.0, "spread": 6.0, "dmg": 6.0, "recoil": 2.0},
     "wep_golden_frog_pistol":     {"proj": "EnemyBullet2", "spr": "sprScorpionBullet", "pat": 1, "pellets": 3, "smin": 10.0, "smax": 14.0, "spread": 6.0, "dmg": 6.0},
     "wep_electric_guitar":        {"proj": "Slash", "spr": "sprHeavySlash", "pat": 4, "pellets": 1, "smin": 2.0, "smax": 2.0, "spread": 0.0, "dmg": 26.0, "recoil": -4.0, "pkb": -6.0},
     "wep_wrench":                 {"proj": "Slash", "spr": "sprSlash", "pat": 4, "pellets": 1, "smin": 2.0, "smax": 2.0, "spread": 0.0, "dmg": 8.0, "recoil": -4.0, "pkb": -6.0},
@@ -111,6 +111,55 @@ SYMBOL_OVERRIDES = {
     "wep_eggplant":               {"proj": "Slash", "spr": "sprSlash", "pat": 4, "pellets": 0, "smin": 0.0, "smax": 0.0, "spread": 0.0, "dmg": 0.0, "recoil": 0.0, "pkb": 0.0},
     "wep_gun_gun":                {"proj": "Bullet1", "spr": "sprGunGunFire", "pat": 0, "pellets": 1, "smin": 12.0, "smax": 12.0, "spread": 4.0, "dmg": 3.0},
 }
+
+# scrFire.gml / burst objects, re-checked weapon by weapon (2026-12-21).
+GML_FIXES = {
+    "wep_bazooka": {"spread": 3.0}, "wep_gatling_bazooka": {"spread": 12.0},
+    "wep_golden_bazooka": {"dmg": 20.0},
+    "wep_slugger": {"spread": 5.0}, "wep_golden_slugger": {"spread": 5.0},
+    "wep_gatling_slugger": {"spread": 6.0, "smin": 18.0, "smax": 18.0},
+    "wep_golden_plasma_gun": {"smin": 3.0, "smax": 3.0},
+    "wep_flak_cannon": {"smin": 11.0, "smax": 13.0},
+    "wep_super_flak_cannon": {"smin": 10.0, "smax": 11.0},
+    "wep_heavy_revolver": {"spread": 1.0}, "wep_heavy_machinegun": {"spread": 3.0},
+    "wep_heavy_crossbow": {"spread": 0.0},
+    "wep_plasma_rifle": {"pat": 0, "bc": 1, "bi": 0, "spread": 3.0},
+    "wep_laser_rifle": {"pat": 3, "bc": 1, "bi": 0},
+    "wep_lightning_rifle": {"pat": 3, "bc": 1, "bi": 0},
+    "wep_laser_cannon": {"pat": 3, "bc": 1, "bi": 0},
+    "wep_golden_nuke_launcher": {"dmg": 50.0},
+    "wep_golden_disc_gun": {"smin": 6.0, "smax": 6.0, "dmg": 6.0},
+    "wep_flame_shotgun": {"spread": 15.0, "dmg": 2.0},
+    "wep_auto_flame_shotgun": {"spread": 10.0, "dmg": 2.0},
+    "wep_double_flame_shotgun": {"dmg": 2.0},
+    "wep_incinerator": {"pellets": 3, "fstep": 18.0, "pat": 1, "spread": 5.0, "smin": 16.0, "smax": 16.0},
+    "wep_grenade_shotgun": {"pellets": 4, "fstep": 0.0, "smin": 10.0, "smax": 15.0},
+    "wep_auto_grenade_shotgun": {"pellets": 3, "fstep": 0.0, "smin": 10.0, "smax": 15.0},
+    "wep_bouncer_shotgun": {"pellets": 7, "fstep": 10.0},
+    "wep_super_bazooka": {"pellets": 5, "fstep": 6.0, "spread": 0.0},
+    "wep_super_disc_gun": {"pellets": 5, "fstep": 7.0},
+    "wep_super_slugger": {"fstep": 10.0},
+    "wep_double_minigun": {"fstep": 14.0},
+    "wep_heavy_grenade_launcher": {"smin": 10.0, "smax": 11.0},
+    "wep_rogue_rifle": {"bc": 2},
+    "wep_splinter_gun": {"pellets": 5, "fstep": 0.0, "smin": 20.0, "smax": 24.0},
+    "wep_golden_splinter_gun": {"pellets": 5, "fstep": 0.0, "smin": 20.0, "smax": 24.0},
+    "wep_super_splinter_gun": {"pellets": 2, "fstep": 0.0, "pat": 2, "bc": 6, "bi": 1, "spread": 16.0},
+    "wep_wave_gun": {"pellets": 2, "spread": 2.0},
+    "wep_flamethrower": {"spread": 0.0},
+    "wep_dragon": {"pellets": 4, "spread": 0.0, "smin": 10.0, "smax": 13.0},
+}
+# wkick / knockback of scr_weapon_post (bursts: the burst object's own call).
+for _sym, _kick, _pkb in (("wep_laser_pistol", 2, 0), ("wep_golden_laser_pistol", 2, 0),
+        ("wep_laser_rifle", 5, 0), ("wep_laser_minigun", 8, 0.6), ("wep_slugger", 8, 0),
+        ("wep_golden_slugger", 8, 0), ("wep_gatling_slugger", 10, 0), ("wep_assault_slugger", 8, 0),
+        ("wep_wave_gun", 7, 0), ("wep_flamethrower", 2, 0), ("wep_laser_cannon", 5, 0),
+        ("wep_super_splinter_gun", 9, 0), ("wep_pop_rifle", 2, 0), ("wep_grenade_rifle", 5, 0),
+        ("wep_heavy_assault_rifle", 6, 0), ("wep_ultra_shovel", -6, -8), ("wep_ultra_shotgun", 7, 0)):
+    GML_FIXES.setdefault(_sym, {}).update({"recoil": float(_kick), "pkb": float(_pkb)})
+
+for _sym, _fix in GML_FIXES.items():
+    SYMBOL_OVERRIDES.setdefault(_sym, {}).update(_fix)
 
 # Canonical projectile sprite list packed into nt3ds_weapons.t3x (index 0 = none/fallback)
 PROJ_SPRITE_LIST = [
