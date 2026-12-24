@@ -1,4 +1,4 @@
-﻿# NuclearThrone-3DS-Port-Recreated (Nuclear Throne - Nintendo 3DS)
+﻿# Nuclear-Throne-3DS-Port-Recreated (Nuclear Throne - Nintendo 3DS)
 
 ![Nintendo 3DS](https://img.shields.io/badge/Platform-Nintendo_3DS_(Old_%26_New)-red)
 ![C99](https://img.shields.io/badge/Language-C99-blue?logo=c)
