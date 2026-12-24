@@ -682,6 +682,33 @@ static void test_slug_bounces_and_dies_in_tight_walls(void)
     }
 }
 
+/* Dying to the blast your own grenade or rocket leaves behind: the game over screen reads
+   the killer's name, which was left as an uninitialized pointer and crashed the console. */
+static void test_own_blast_death_names_the_killer(void)
+{
+    NtGameInput inp;
+    NtGameProjectile *blast;
+    NtEntity *pl;
+    void *slot = NULL;
+    NtHandle h;
+    int t;
+    memset(&inp, 0, sizeof(inp));
+    nt_game_init(&g_game, 0x6031u);
+    nt_game_set_level(&g_game, g_tiles, 16u, 16u, 5u, 5u);
+    pl = (NtEntity *)nt_game_player(&g_game);
+    h = nt_pool_alloc(&g_game.projectile_pool, &slot);
+    blast = (NtGameProjectile *)slot;
+    assert(h.index != UINT16_MAX && blast);
+    memset(blast, 0, sizeof(*blast));
+    blast->x = pl->x; blast->y = pl->y; blast->area_effect = 1u;
+    blast->damage = 5.0f; blast->lifetime_ticks = 20u;
+    g_game.projectile_used[h.index] = 1u;
+    g_game.projectile_generations[h.index] = h.generation;
+    pl->hp = 1;
+    for (t = 0; t < 40 && !g_game.death_source; ++t) nt_game_step(&g_game, inp);
+    assert(g_game.death_source && strcmp(g_game.death_source, "Explosion") == 0);
+}
+
 int main(void)
 {
     test_arsenal_table_and_weapon_room();
@@ -693,6 +720,7 @@ int main(void)
     test_rev4_etapa_b_and_c();
     test_rev4_etapa_d_and_e();
     test_slug_bounces_and_dies_in_tight_walls();
+    test_own_blast_death_names_the_killer();
     printf("test_arsenal: PASS (all 119 weapons, 5 Desert rooms, Rev 4 Etapas B-E)\n");
     return 0;
 }

@@ -920,6 +920,7 @@ static bool update_area_effect(NtGame *game, NtGameProjectile *p)
         /* Explosion/Collision_hitme.gml has no once-only rule: hit again next tick, players too. */
         ExplosionHurt eh;
         eh.spec = &nt_explosion_data[NT_EXPLO_NORMAL]; eh.x = p->x; eh.y = p->y;
+        eh.cause = "Explosion"; /* read by the game over portrait */
         if (!game->debug_map_active) for_each_player(game, explosion_hurt_cb, &eh);
         nt_projectile_clear_hits(p);
     }
