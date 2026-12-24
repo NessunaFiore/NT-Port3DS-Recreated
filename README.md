@@ -82,7 +82,7 @@ It runs at 30 logic ticks per second on the Old 3DS, using both screens.
 * **Co-op for two players**, one console each:
   * **Local:** console to console, with no router or internet.
   * **Online:** through a relay server, with a room list.
-* **Daily and weekly runs** with online leaderboards.
+* **Daily and weekly runs** with online leaderboards, also announced on Discord.
 * **44 achievements**, unlockables and saved progress.
 * **Music and sound effects.**
 * **Controls:** touchscreen aiming, New 3DS C-Stick, Circle Pad Pro, adjustable auto aim and remappable buttons.
@@ -158,7 +158,7 @@ Corre a 30 ciclos de lógica por segundo en Old 3DS y usa las dos pantallas.
 * **Cooperativo para dos jugadores**, cada uno en su consola:
   * **Local:** de consola a consola, sin router ni internet.
   * **En línea:** a través de un servidor de relevo, con lista de salas.
-* **Partidas diarias y semanales** con clasificaciones en línea.
+* **Partidas diarias y semanales** con clasificaciones en línea, anunciadas también en Discord.
 * **44 logros**, desbloqueos y progreso guardado.
 * **Música y efectos de sonido.**
 * **Controles:** apuntado táctil, C-Stick de New 3DS, Circle Pad Pro, auto apuntado ajustable y botones configurables.
