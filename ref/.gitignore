@@ -1,0 +1,16 @@
+# Only the text files of the upstream GML project are committed
+*
+!*/
+!*.gml
+!*.yy
+!*.yyp
+!*.js
+!*.json
+!*.csv
+!LICENSE
+!README.md
+!.gitignore
+node_modules/
+options.json
+game_sprites.json
+game_sounds.json
