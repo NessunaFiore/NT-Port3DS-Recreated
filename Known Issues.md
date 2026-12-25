@@ -9,6 +9,7 @@ Problems in the **current release**, ordered by priority. A box is ticked when i
 - [ ] The game can freeze for a few seconds (or longer on a weak connection) when creating or joining an online room, and while browsing the room list.
 - [ ] Rocket launchers can blow up on you when your back is against a wall, even if you aim away from it.
 - [ ] Explosions can still damage you after their sprite has disappeared.
+- [ ] Killing the Hostile Horror does not unlock Horror.
 
 ## Medium priority
 
@@ -24,6 +25,7 @@ Problems in the **current release**, ordered by priority. A box is ticked when i
 - [ ] An open portal only clears terrain once; walls touching it later are not broken.
 - [ ] Only one explosion per tick can damage props.
 - [ ] When the first prop survives an explosion, it takes the damage four times and nearby props take none.
+- [ ] The Hostile Horror's beam is silent and its shots are drawn wrong.
 
 ## Low priority
 
@@ -35,6 +37,8 @@ Problems in the **current release**, ordered by priority. A box is ticked when i
 - [ ] The six secret portals do not show the next area's tiles (broken floor, new walls and debris).
 - [ ] The wall break sound does not change to the next area's sound on those portals.
 - [ ] The crown that follows you is not pushed by whatever touches it.
+- [ ] Rads absorbed by the Hostile Horror show no effect.
+- [ ] The solid colour outside the walls is drawn too low, so things show on top of it.
 
 ## Missing content
 
