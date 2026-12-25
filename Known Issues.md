@@ -1,0 +1,30 @@
+# Known Issues
+
+Problems in the **current release**, ordered by priority. A box is ticked when its fix is published.
+
+## High priority
+
+- [ ] Shooting while pushed up against a wall can spawn your shots inside the wall, so they get stuck and you can't fire.
+- [ ] The game can freeze for a few seconds (or longer on a weak connection) when creating or joining an online room, and while browsing the room list.
+- [ ] Rocket launchers can blow up on you when your back is against a wall, even if you aim away from it.
+- [ ] Explosions can still damage you after their sprite has disappeared.
+
+## Medium priority
+
+- [ ] With Gamma Guts, weak enemies (6 HP or less) can still hurt you on contact.
+- [ ] The game freezes when you die: enemies stop moving.
+- [ ] Melting can't use their final corpse explosion after dying.
+- [ ] The Snow Bot does not drop its car when it is killed.
+- [ ] Cars can't be knocked around, so they don't slide on ice.
+- [ ] Enemy corpses barely fly when killed, and Impact Wrists does not launch them further.
+
+## Low priority
+
+- [ ] Headless Chicken loses their light in dark areas such as the sewers and caves.
+- [ ] Throne Butt shows a generic description instead of each mutant's own text.
+- [ ] No button prompt appears over the Venuz car, the Last Wish flower or the van.
+- [ ] Melting's death is missing its ghost and floor marks.
+
+## Missing content
+
+- [ ] No U101 content is implemented yet.
