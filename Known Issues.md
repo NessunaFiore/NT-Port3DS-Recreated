@@ -12,6 +12,7 @@ Problems in the **current release**, ordered by priority. A box is ticked when i
 
 ## Medium priority
 
+- [ ] With auto aim on, Crystal can't aim freely while shielding, so the Throne Butt teleport goes toward the enemy.
 - [ ] With Gamma Guts, weak enemies (6 HP or less) can still hurt you on contact.
 - [ ] The game freezes when you die: enemies stop moving.
 - [ ] Melting can't use their final corpse explosion after dying.
