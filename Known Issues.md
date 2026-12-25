@@ -2,6 +2,16 @@
 
 Problems in the **current release**, ordered by priority. A box is ticked when its fix is published.
 
+## Planned for V5.1
+
+- [ ] Portals break fewer walls than in the original game.
+- [ ] An open portal only clears terrain once; walls touching it later are not broken.
+- [ ] The six secret portals do not show the next area's tiles (broken floor, new walls and debris).
+- [ ] The wall break sound does not change to the next area's sound on those portals.
+- [ ] Only one explosion per tick can damage props.
+- [ ] When the first prop survives an explosion, it takes the damage four times and nearby props take none.
+- [ ] The crown that follows you is not pushed by whatever touches it.
+
 ## High priority
 
 - [ ] In co-op, when the guest plays Chicken and loses all health, they freeze instead of running around headless.
