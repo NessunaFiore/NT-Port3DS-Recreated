@@ -4,6 +4,7 @@ Problems in the **current release**, ordered by priority. A box is ticked when i
 
 ## High priority
 
+- [ ] In co-op, when the guest plays Chicken and loses all health, they freeze instead of running around headless.
 - [ ] Shooting while pushed up against a wall can spawn your shots inside the wall, so they get stuck and you can't fire.
 - [ ] The game can freeze for a few seconds (or longer on a weak connection) when creating or joining an online room, and while browsing the room list.
 - [ ] Rocket launchers can blow up on you when your back is against a wall, even if you aim away from it.
@@ -20,6 +21,7 @@ Problems in the **current release**, ordered by priority. A box is ticked when i
 
 ## Low priority
 
+- [ ] After Chicken throws their only weapon, it still shows as equipped.
 - [ ] Headless Chicken loses their light in dark areas such as the sewers and caves.
 - [ ] Throne Butt shows a generic description instead of each mutant's own text.
 - [ ] No button prompt appears over the Venuz car, the Last Wish flower or the van.
