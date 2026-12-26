@@ -10,6 +10,10 @@ Problems in the **current release**, ordered by priority. A box is ticked when i
 - [ ] Rocket launchers can blow up on you when your back is against a wall, even if you aim away from it.
 - [ ] Explosions can still damage you after their sprite has disappeared.
 - [ ] Killing the Hostile Horror does not unlock Horror.
+- [ ] In co-op, when one player enters the portal, the other one is not taken along.
+- [ ] The IDPD van sometimes drives off the screen and can't be reached.
+- [ ] Rebel's Personal Guard allies do not appear at the start of a level.
+- [ ] The Technomancer fight can end after only two of the three are destroyed (reported once, not reproduced yet).
 
 ## Medium priority
 
@@ -26,6 +30,12 @@ Problems in the **current release**, ordered by priority. A box is ticked when i
 - [ ] Only one explosion per tick can damage props.
 - [ ] When the first prop survives an explosion, it takes the damage four times and nearby props take none.
 - [ ] The Hostile Horror's beam is silent and its shots are drawn wrong.
+- [ ] The Mom and Technomancer splash art appears as soon as the level starts instead of when you meet them.
+- [ ] The Throne's shots do not break the Guardian pillars the way the original does.
+- [ ] Some Throne sprites are missing or shown at the wrong moment.
+- [ ] Several ultra mutations do not behave exactly like the original.
+- [ ] The Minigun is silent, and some other weapons are missing sounds.
+- [ ] Some IDPD sprites and effects are not drawn outside their home area on loops.
 
 ## Low priority
 
@@ -39,6 +49,8 @@ Problems in the **current release**, ordered by priority. A box is ticked when i
 - [ ] The crown that follows you is not pushed by whatever touches it.
 - [ ] Rads absorbed by the Hostile Horror show no effect.
 - [ ] The solid colour outside the walls is drawn too low, so things show on top of it.
+- [ ] The red sight of bolt weapons shows over the loading screen, and the bolt trail does not look like the original.
+- [ ] The green Vault loading portal has jagged edges.
 
 ## Missing content
 
